@@ -1,0 +1,21 @@
+# DivaPVSeek プレイヤー向けテキスト（日本語）。
+
+[app]
+title = "PV ジャンプ"
+
+[command]
+prev_chapter = "前のセクション"
+next_chapter = "次のセクション"
+restart = "最初から"
+back = "戻る"
+forward = "進む"
+external = "タイムライン"
+
+[toast]
+jump = "{from} → {to}"
+click_hint = "タイムラインをクリックして位置を選択"
+click_jump_hint = "タイムラインをクリックしてジャンプ"
+selected_hint = "再開するとジャンプします"
+cancelled = "ジャンプを取り消しました（ここから再開）"
+no_target = "ジャンプ先がありません"
+no_points = "この PV にはジャンプ位置がありません"

@@ -1,0 +1,21 @@
+# DivaPVSeek 玩家可见文案（源语言）。键名只用小写字母、数字、下划线；占位符 {name} 各语言须一致。
+
+[app]
+title = "PV 跳转"
+
+[command]
+prev_chapter = "上一章节"
+next_chapter = "下一章节"
+restart = "回到开头"
+back = "后退"
+forward = "前进"
+external = "时间轴"
+
+[toast]
+jump = "{from} → {to}"
+click_hint = "点击时间轴选择跳转位置"
+click_jump_hint = "点击时间轴跳转"
+selected_hint = "继续播放后跳转"
+cancelled = "已取消跳转，从当前位置继续"
+no_target = "没有可跳转的位置"
+no_points = "此 PV 没有可用的跳转点"

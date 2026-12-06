@@ -1,0 +1,21 @@
+# DivaPVSeek player-facing text (English, fallback language).
+
+[app]
+title = "PV Seek"
+
+[command]
+prev_chapter = "Previous section"
+next_chapter = "Next section"
+restart = "Back to start"
+back = "Back"
+forward = "Forward"
+external = "Timeline"
+
+[toast]
+jump = "{from} → {to}"
+click_hint = "Click the timeline to pick a spot"
+click_jump_hint = "Click the timeline to jump"
+selected_hint = "Jumps when you resume"
+cancelled = "Jump cancelled, resuming from here"
+no_target = "Nowhere to jump to"
+no_points = "This PV has no jump points"

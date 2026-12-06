@@ -1,0 +1,6 @@
+enabled = true
+name = "DIVA PV Seek"
+description = "PV chapter seek for PV viewing: Ctrl+Left/Right previous/next chapter, Ctrl+Home restart, Ctrl+Shift+Left/Right -/+10s."
+version = "0.1.0"
+author = "DivaPVSeek contributors"
+dll = ["DivaPVSeek.dll"]
