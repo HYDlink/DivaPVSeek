@@ -63,6 +63,11 @@ struct State {
     bool dragging = false;
     bool prevDown = false;
     int64_t lastSentNs = -2;
+    // 暂停时底部热区悬浮唤醒（无需按热键；移开后短暂延迟并快速淡出）
+    bool hoverWake = false;
+    bool hoverInZone = false;
+    std::chrono::steady_clock::time_point hoverWakeStart{};
+    std::chrono::steady_clock::time_point hoverLeaveTime{};
 };
 
 State& S() {
@@ -107,17 +112,20 @@ void SetupFonts(State& s, float scale) {
             return io.Fonts->AddFontDefault(&c);
         }
         ImFontConfig config;
+        if (px >= 24.0f) config.OversampleH = 1;
         ImFont* font = io.Fonts->AddFontFromFileTTF(Utf8(primary->wstring()).c_str(), px, &config, ranges.Data);
         std::error_code ec;
         if (!chinese && *primary != yahei && fs::exists(yahei, ec)) {
             ImFontConfig merge;
             merge.MergeMode = true;
+            if (px >= 24.0f) merge.OversampleH = 1;
             io.Fonts->AddFontFromFileTTF(Utf8(yahei.wstring()).c_str(), px, &merge, ranges.Data);
         }
         return font;
     };
-    s.textFont = add(std::clamp(std::round(22.0f * scale), 12.0f, 72.0f));
-    s.labelFont = add(std::clamp(std::round(15.0f * scale), 10.0f, 52.0f));
+    // 1080p 基准：主时间 24px、辅助提示 18px；小窗强制像素下限 20px / 16px，确保 1080p 清晰不费眼。
+    s.textFont = add(std::clamp(std::round(24.0f * scale), 20.0f, 72.0f));
+    s.labelFont = add(std::clamp(std::round(18.0f * scale), 16.0f, 56.0f));
     io.FontDefault = s.textFont;
 }
 
@@ -127,14 +135,18 @@ void RebuildFonts(State& s, float scale) {
     diva::SetUiScale(scale);
     ImGui::GetStyle() = ImGuiStyle();
     diva::ApplyUiTheme(ImGui::GetStyle());
-    ImGui::GetStyle().ScaleAllSizes(scale);
     SetupFonts(s, scale);
     s.appliedScale = scale;
     s.fontsDirty = false;
 }
 
-float ResolveScale(const State& s, float clientHeight) {
-    return s.settings.uiScale > 0 ? s.settings.uiScale : std::clamp(clientHeight / 1080.0f, 0.75f, 3.0f);
+float ResolveScale(const State& s, float clientWidth, float clientHeight) {
+    if (std::isfinite(s.settings.uiScale) && s.settings.uiScale > 0.0f) return std::clamp(s.settings.uiScale, 0.75f, 3.0f);
+    if (!std::isfinite(clientWidth) || !std::isfinite(clientHeight) || clientWidth <= 0.0f || clientHeight <= 0.0f) return 1.0f;
+    const float raw = std::min(clientWidth / 1920.0f, clientHeight / 1080.0f);
+    // 与 DivaDSCTimeline 一致的温和非线性缩放曲线：1080p=1.00，2K≈1.25，4K≈1.70，小窗下限 0.85。
+    const float curved = raw >= 1.0f ? std::pow(raw, 0.78f) : std::max(0.85f, std::pow(raw, 0.65f));
+    return std::clamp(std::round(curved * 20.0f) / 20.0f, 0.85f, 2.50f);
 }
 
 // HDR 界面白：每秒在后台读 ReShade.ini，帧内只检查就绪（与 DivaDSCTimeline 相同）。
@@ -170,8 +182,71 @@ ImU32 WithAlpha(ImVec4 c, float a) {
     return ImGui::GetColorU32(c);
 }
 
-// 计算本帧可见度（0~1）与播放头动画进度；返回 false 表示无需绘制。
-bool Visibility(State& s, const OverlayModel& m, float& alpha, float& moveT) {
+// 暂停时检测鼠标是否进入底部时间轴热区：进入则快速淡入并允许交互，移开后 0.45s 停留 + 0.20s 快速淡出。
+float UpdatePauseHoverWake(State& s, const OverlayModel& m, bool& outInteractive) {
+    outInteractive = false;
+    if (!m.active || m.suppressed || !m.paused || m.hiddenByUser || m.pinned || m.previewMouseX >= 0 || !s.window) {
+        s.hoverWake = false;
+        s.hoverInZone = false;
+        return 0.0f;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    bool inZone = s.dragging;
+    if (!inZone) {
+        RECT rc{};
+        POINT pt{};
+        const HWND fg = GetForegroundWindow();
+        const bool focused = fg && (fg == s.window || GetAncestor(s.window, GA_ROOT) == fg);
+        if (focused && GetClientRect(s.window, &rc) && rc.right > rc.left && rc.bottom > rc.top &&
+            GetCursorPos(&pt) && ScreenToClient(s.window, &pt)) {
+            const float cw = static_cast<float>(rc.right - rc.left);
+            const float ch = static_cast<float>(rc.bottom - rc.top);
+            const float scale = ResolveScale(s, cw, ch);
+            const float w = std::min(cw * 0.68f, 1020.0f * scale);
+            const float pad = std::round(16.0f * scale);
+            const float barH = std::round(10.0f * scale);
+            const float textH = s.textFont ? s.textFont->FontSize : 24.0f * scale;
+            const float labelH = s.labelFont ? s.labelFont->FontSize : 18.0f * scale;
+            const float h = pad + textH + std::round(10.0f * scale) + barH + std::round(8.0f * scale) + labelH + pad;
+            const float x0 = (cw - w) * 0.5f;
+            const float x1 = x0 + w;
+            const float y0 = ch - h - 56.0f * scale - 20.0f * scale;
+            inZone = pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= ch;
+        }
+    }
+    if (inZone) {
+        if (!s.hoverWake) {
+            s.hoverWake = true;
+            s.hoverWakeStart = now;
+        }
+        s.hoverInZone = true;
+        outInteractive = true;
+        const float el = std::chrono::duration<float>(now - s.hoverWakeStart).count();
+        return std::clamp(el / 0.12f, 0.0f, 1.0f);
+    }
+    if (s.hoverWake) {
+        if (s.hoverInZone) {
+            s.hoverInZone = false;
+            s.hoverLeaveTime = now;
+        }
+        const float sinceLeave = std::chrono::duration<float>(now - s.hoverLeaveTime).count();
+        constexpr float kHoldAfterLeave = 0.45f;
+        constexpr float kFadeOut = 0.20f;
+        if (sinceLeave < kHoldAfterLeave) {
+            outInteractive = true;
+            return 1.0f;
+        }
+        if (sinceLeave < kHoldAfterLeave + kFadeOut) {
+            outInteractive = true;
+            return 1.0f - (sinceLeave - kHoldAfterLeave) / kFadeOut;
+        }
+        s.hoverWake = false;
+    }
+    return 0.0f;
+}
+
+// 计算本帧可见度（0~1）、播放头动画进度与鼠标是否可交互；返回 false 表示无需绘制。
+bool Visibility(State& s, const OverlayModel& m, float& alpha, float& moveT, bool& interactive) {
     const auto now = std::chrono::steady_clock::now();
     if (m.toastSerial != s.shownSerial) {
         s.shownSerial = m.toastSerial;
@@ -187,7 +262,12 @@ bool Visibility(State& s, const OverlayModel& m, float& alpha, float& moveT) {
         else if (el < hold + fade) toastAlpha = 1 - (el - hold) / fade;
     }
     s.toastLive = toastAlpha > 0.001f;
-    alpha = (m.pinned || (m.selecting && !m.hiddenByUser)) ? 1.0f : toastAlpha;
+    bool hoverInteractive = false;
+    const float hoverAlpha = UpdatePauseHoverWake(s, m, hoverInteractive);
+    // 暂停中未 pinned 时，由底部热区悬浮驱动显隐（鼠标移开后快速隐藏）；pinned 或非暂停选点则常驻。
+    const bool stickySelect = m.selecting && !m.hiddenByUser && (!m.paused || m.pinned);
+    alpha = (m.pinned || stickySelect) ? 1.0f : std::max(toastAlpha, hoverAlpha);
+    interactive = m.pinned || hoverInteractive;
     moveT = std::clamp(el / 0.35f, 0.0f, 1.0f);
     moveT = 1 - (1 - moveT) * (1 - moveT) * (1 - moveT);  // 缓出
     return alpha > 0.001f;
@@ -200,14 +280,14 @@ struct Layout {
     float hitTop = 0;  // 时间轴可点击区域上沿
 };
 
-Layout ComputeLayout(const State& s, const OverlayModel& m, float alpha, float scale) {
+Layout ComputeLayout(const State& s, float alpha, float scale, bool interactive) {
     const ImGuiIO& io = ImGui::GetIO();
     Layout l;
-    l.w = std::min(io.DisplaySize.x * 0.62f, 960.0f * scale);
+    l.w = std::min(io.DisplaySize.x * 0.68f, 1020.0f * scale);
     l.pad = std::round(16 * scale);
-    l.barH = std::round((m.pinned ? 10 : 6) * scale);
-    l.textH = s.textFont ? s.textFont->FontSize : 22 * scale;
-    l.labelH = s.labelFont ? s.labelFont->FontSize : 15 * scale;
+    l.barH = std::round((interactive ? 10 : 6) * scale);
+    l.textH = s.textFont ? s.textFont->FontSize : 24 * scale;
+    l.labelH = s.labelFont ? s.labelFont->FontSize : 18 * scale;
     l.h = l.pad + l.textH + std::round(10 * scale) + l.barH + std::round(8 * scale) + l.labelH + l.pad;
     const float slide = (1 - alpha) * 12 * scale;
     l.p0 = ImVec2(std::round((io.DisplaySize.x - l.w) * 0.5f), std::round(io.DisplaySize.y - l.h - 56 * scale + slide));
@@ -224,12 +304,15 @@ int64_t PanelEnd(const OverlayModel& m) {
     return std::max<int64_t>(m.endNs, std::max(m.nowNs, std::max(m.toastFromNs, m.toastToNs)) + 1);
 }
 
-// 鼠标 x → 目标时间：默认吸附到最近锚点；实验 free_seek 下取精确时间（不超过结束前 1 秒）。
+// 鼠标 x → 目标时间：靠近锚点（1.2s 内）磁吸到锚点，其余位置支持精确落点（不超过结束前 1 秒）。
 int64_t TargetAtX(const Layout& l, const OverlayModel& m, float x) {
     const float f = std::clamp((x - l.bx0) / std::max(1.0f, l.bx1 - l.bx0), 0.0f, 1.0f);
     const int64_t end = PanelEnd(m);
     const int64_t raw = static_cast<int64_t>(static_cast<double>(end) * f);
-    if (!m.freeSeek && m.anchors && !m.anchors->empty()) return SnapToNearestAnchor(raw, *m.anchors);
+    if (!m.freeSeek && m.anchors && !m.anchors->empty()) {
+        const int64_t snapped = SnapToNearestAnchor(raw, *m.anchors);
+        if (std::llabs(snapped - raw) <= 1'200'000'000) return snapped;
+    }
     const int64_t limit = m.endNs > 1'000'000'000 ? m.endNs - 1'000'000'000 : m.endNs;
     return std::clamp<int64_t>(raw, 0, std::max<int64_t>(0, limit));
 }
@@ -241,11 +324,11 @@ struct Hover {
     bool drawCursor = false;  // 系统光标被游戏隐藏时自绘
 };
 
-// 暂停固定显示时处理鼠标：按下/拖动即点选；返回点选结果并设置吞消息标志。
-OverlayResult HandleMouse(State& s, const OverlayModel& m, const Layout& l, Hover& hover) {
+// 固定显示或暂停悬浮唤醒时处理鼠标：按下/拖动即点选；返回点选结果并设置吞消息标志。
+OverlayResult HandleMouse(State& s, const OverlayModel& m, const Layout& l, Hover& hover, bool interactive) {
     OverlayResult r;
     const bool downEvent = s.downEvent.exchange(false);
-    if (!m.pinned) {
+    if (!interactive) {
         s.dragging = false;
         s.prevDown = false;
         s.lastSentNs = -2;
@@ -298,7 +381,8 @@ OverlayResult HandleMouse(State& s, const OverlayModel& m, const Layout& l, Hove
     return r;
 }
 
-void DrawPanel(State& s, const OverlayModel& m, const Layout& l, const Hover& hover, float alpha, float moveT, float scale) {
+void DrawPanel(State& s, const OverlayModel& m, const Layout& l, const Hover& hover, float alpha, float moveT, float scale,
+               bool interactive) {
     const ImGuiStyle& st = ImGui::GetStyle();
     const ImVec4 bg = st.Colors[ImGuiCol_WindowBg], border = st.Colors[ImGuiCol_Border], text = st.Colors[ImGuiCol_Text];
     const ImVec4 primary = st.Colors[ImGuiCol_CheckMark];
@@ -324,7 +408,7 @@ void DrawPanel(State& s, const OverlayModel& m, const Layout& l, const Hover& ho
         label = CommandText(m.toastCommand);
         hint = diva::Tr(diva::Tx::toast_selected_hint);
         headline = diva::Trf(diva::Tx::toast_jump, {{"from", FormatPvTime(fromNs)}, {"to", FormatPvTime(toNs)}});
-    } else if (m.pinned && !(s.toastLive && m.toastKind != ToastKind::None)) {
+    } else if (interactive && !(s.toastLive && m.toastKind != ToastKind::None)) {
         hint = diva::Tr(m.paused ? diva::Tx::toast_click_hint : diva::Tx::toast_click_jump_hint);
         headline = FormatPvTime(m.nowNs);
     } else {
@@ -360,13 +444,16 @@ void DrawPanel(State& s, const OverlayModel& m, const Layout& l, const Hover& ho
     dl->AddRectFilled({bx0, by}, {bx1, by + barH}, WithAlpha(track, alpha));
     if (m.anchors) {
         const float tick = std::round(4 * scale);
+        const float softTick = std::round(2 * scale);
         for (const Anchor& a : *m.anchors) {
             const float x = std::round(X(a.timeNs));
-            dl->AddLine({x, by - tick}, {x, by + barH + tick}, WithAlpha(secondary, 0.55f * alpha), 1.0f);
+            const bool soft = a.kind == AnchorKind::Interval;
+            const float tk = soft ? softTick : tick;
+            dl->AddLine({x, by - tk}, {x, by + barH + tk}, WithAlpha(secondary, (soft ? 0.35f : 0.55f) * alpha), 1.0f);
         }
     }
-    // 播放头：跳转提示时从原位置滑到新位置；暂停时停在当前位置。
-    const bool still = m.selecting || (m.pinned && !(s.toastLive && m.toastKind == ToastKind::Jump));
+    // 播放头：跳转提示时从原位置滑到新位置；暂停或交互中停在当前位置。
+    const bool still = m.selecting || (interactive && !(s.toastLive && m.toastKind == ToastKind::Jump));
     const int64_t headNs = still ? m.nowNs
                          : (m.toastKind == ToastKind::Jump ? fromNs + static_cast<int64_t>((toNs - fromNs) * moveT) : m.nowNs);
     const float hx = X(headNs);
@@ -549,9 +636,10 @@ void OverlayD3DInit(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
     if (!ImGui_ImplDX11_Init(device, context)) { ImGui_ImplWin32_Shutdown(); Log("ImGui DX11 后端初始化失败，悬浮层停用"); return; }
     s.initialized = true;
     RECT rc{};
-    const float clientH = GetClientRect(s.window, &rc) && rc.bottom > rc.top ? static_cast<float>(rc.bottom - rc.top)
-                                                                            : static_cast<float>(desc.BufferDesc.Height);
-    RebuildFonts(s, ResolveScale(s, clientH));
+    const bool hasRect = GetClientRect(s.window, &rc) && rc.right > rc.left && rc.bottom > rc.top;
+    const float clientW = hasRect ? static_cast<float>(rc.right - rc.left) : static_cast<float>(desc.BufferDesc.Width);
+    const float clientH = hasRect ? static_cast<float>(rc.bottom - rc.top) : static_cast<float>(desc.BufferDesc.Height);
+    RebuildFonts(s, ResolveScale(s, clientW, clientH));
     Log("悬浮层图形初始化完成：后缓冲 " + std::to_string(desc.BufferDesc.Width) + "x" + std::to_string(desc.BufferDesc.Height) +
         "，格式 " + std::to_string(desc.BufferDesc.Format) + "，语言 " + diva::CurrentLocale() + "，主题 " + s.settings.theme);
 }
@@ -567,13 +655,14 @@ OverlayResult OverlayFrame(IDXGISwapChain* chain, const OverlayModel& m) {
     std::lock_guard lock(s.mutex);
     OverlayResult none;
     float alpha = 0, moveT = 1;
-    if (!s.initialized || !chain || !m.active || m.suppressed || !Visibility(s, m, alpha, moveT)) {
+    bool interactive = false;
+    if (!s.initialized || !chain || !m.active || m.suppressed || !Visibility(s, m, alpha, moveT, interactive)) {
         s.captureMouse = false;
         s.dragging = false;
         s.downEvent = false;
         return none;
     }
-    if (m.pinned && m.previewMouseX < 0) EnsureWndProc(s);
+    if (interactive && m.previewMouseX < 0) EnsureWndProc(s);
     ContextScope scope(s.context);
     ID3D11Texture2D* buffer = nullptr;
     if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&buffer)))) return none;
@@ -584,7 +673,7 @@ OverlayResult OverlayFrame(IDXGISwapChain* chain, const OverlayModel& m) {
         buffer->Release();
         return none;
     }
-    const float scale = ResolveScale(s, static_cast<float>(rc.bottom - rc.top));
+    const float scale = ResolveScale(s, static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
     if (s.fontsDirty || std::abs(scale - s.appliedScale) >= 0.005f) RebuildFonts(s, scale);
     if (static_cast<int>(desc.Width) != s.lastWidth || static_cast<int>(desc.Height) != s.lastHeight) {
         s.lastWidth = desc.Width;
@@ -601,10 +690,10 @@ OverlayResult OverlayFrame(IDXGISwapChain* chain, const OverlayModel& m) {
     }
     io.DisplayFramebufferScale = {desc.Width / io.DisplaySize.x, desc.Height / io.DisplaySize.y};
     ImGui::NewFrame();
-    const Layout layout = ComputeLayout(s, m, alpha, scale);
+    const Layout layout = ComputeLayout(s, alpha, scale, interactive);
     Hover hover;
-    const OverlayResult result = HandleMouse(s, m, layout, hover);
-    DrawPanel(s, m, layout, hover, alpha, moveT, scale);
+    const OverlayResult result = HandleMouse(s, m, layout, hover, interactive);
+    DrawPanel(s, m, layout, hover, alpha, moveT, scale, interactive);
     ImGui::Render();
     RenderDrawData(s, buffer, desc);
     buffer->Release();

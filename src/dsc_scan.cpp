@@ -174,14 +174,35 @@ ScanResult ScanDsc(const int32_t* words, size_t capacityWords, const OpcodeTable
     return r;
 }
 
-std::vector<Anchor> BuildAnchors(const std::vector<Anchor>& motionPoints, int64_t endNs, int64_t mergeNs) {
-    std::vector<Anchor> out;
-    out.push_back(Anchor{0, AnchorKind::Start, 0});
+std::vector<Anchor> BuildAnchors(const std::vector<Anchor>& motionPoints, int64_t endNs, int64_t mergeNs,
+                                 int64_t maxGapNs) {
+    std::vector<Anchor> base;
+    base.push_back(Anchor{0, AnchorKind::Start, 0});
     for (const Anchor& a : motionPoints) {
         if (a.timeNs <= 0) continue;
         if (endNs > 0 && a.timeNs >= endNs) continue;
-        if (a.timeNs - out.back().timeNs < mergeNs) continue;  // 过近丢弃（保留较早者，同样安全）
-        out.push_back(a);
+        if (a.timeNs - base.back().timeNs < mergeNs) continue;  // 过近丢弃（保留较早者，同样安全）
+        base.push_back(a);
+    }
+    if (maxGapNs <= 0 || endNs <= 0) return base;
+    std::vector<Anchor> out;
+    out.reserve(base.size() + 16);
+    const int64_t triggerGap = maxGapNs + maxGapNs / 2;  // 超过 1.5 倍步长时均匀补点
+    auto fillGap = [&](int64_t a, int64_t b) {
+        const int64_t span = b - a;
+        if (span <= triggerGap) return;
+        const int64_t segments = (span + maxGapNs - 1) / maxGapNs;
+        for (int64_t k = 1; k < segments; ++k) {
+            const int64_t t = a + (span * k) / segments;
+            if (t > a + mergeNs && t < b - mergeNs && t < endNs) {
+                out.push_back(Anchor{t, AnchorKind::Interval, 0});
+            }
+        }
+    };
+    for (size_t i = 0; i < base.size(); ++i) {
+        out.push_back(base[i]);
+        const int64_t nextT = (i + 1 < base.size()) ? base[i + 1].timeNs : endNs;
+        fillGap(base[i].timeNs, nextT);
     }
     return out;
 }

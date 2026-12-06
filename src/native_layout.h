@@ -20,6 +20,13 @@ inline constexpr uintptr_t kPvGameRestart = 0x2436F0;
 // [ReDIVA] aet_manager_add_aet_args：uint32_t(const AetArgs*, uint32_t)，创建 2D AET 播放对象；
 // AetArgs+0x00 为 scene/aet_id，+0x08 为 layer_name（const char*）。
 inline constexpr uintptr_t kAetManagerAddAetArgs = 0x2CA220;
+// [ReDIVA] rob_chara 动作帧与 OPD/皮肤同步（0x24F130 与 SET_MOTION 0x250B23-0x250B56 已核对）：
+// get_frame: float(void* rob_chr); set_frame: void(void* rob_chr, float frame);
+// reset_data / skin_param: void(void* rob_chr, const uint32_t* motion_id, const float* dsc_frame)。
+inline constexpr uintptr_t kRobCharaGetFrame = 0x509FD0;
+inline constexpr uintptr_t kRobCharaSetFrame = 0x509FB0;
+inline constexpr uintptr_t kRobCharaSetMotionResetData = 0x509EB0;
+inline constexpr uintptr_t kRobCharaSetMotionSkinParam = 0x509EC0;
 
 // [自拟，DivaInGameSearch 已核对] const char*()，返回形如 "lang2/cn" 的游戏语言目录；调用前核对 0x239835 处的 call。
 inline constexpr uintptr_t kGetLanguageDirectory = 0x2C8D30;
@@ -67,7 +74,19 @@ inline constexpr size_t kPvDataClockOffset = 0x2BF38; // int64
 inline constexpr size_t kPvDataCurrTime = 0x2BF40;    // int64 纳秒
 inline constexpr size_t kPvDataDscTime = 0x2BFA8;     // int64 纳秒（最近 TIME）
 inline constexpr size_t kPvDataMusicPlaying = 0x2BFC1;// uint8
+inline constexpr size_t kPvDataPlayData = 0x2BFD8;    // pv_play_data[6]，步长 0xA0（0x24F17D）
+inline constexpr size_t kPvPlayDataSize = 0xA0;
+inline constexpr size_t kPvPlayDataRobChara = 0x18;   // rob_chara*（0x24F1B9）
+inline constexpr size_t kPvPlayDataDisp = 0x30;       // uint8：角色是否显示（0x250AF9）
 inline constexpr size_t kPvDataFormatFlag = 0x2C4E1;  // uint8：0 旧格式 / 1 FT（长度选择 0x24DC60 的 dl）
+// SET_MOTION（0x250AB2-0x250AF0）记录每个角色最近一次设置动作的完整参数：
+inline constexpr size_t kPvDataLastMotionFlag = 0x2C560;   // uint8[6]：该角色是否已记录动作
+inline constexpr size_t kPvDataLastMotionTable = 0x2C568;  // 6 项，步长 0x30
+inline constexpr size_t kPvLastMotionEntrySize = 0x30;
+inline constexpr size_t kPvLastMotionFrameSpeed = 0x00;    // float
+inline constexpr size_t kPvLastMotionId = 0x04;            // uint32
+inline constexpr size_t kPvLastMotionFrame = 0x08;         // float
+inline constexpr size_t kPvLastMotionDscTime = 0x20;       // int64 纳秒
 
 // opcode 26（MODE_SELECT）在 FT 格式且游戏类型 >= 5 时少消费一个参数（0x24DC60）。
 inline constexpr int kModeSelectShortTypeMin = 5;

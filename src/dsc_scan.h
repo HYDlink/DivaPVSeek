@@ -31,9 +31,8 @@ struct OpcodeTable {
 };
 
 // 章节锚点类型。
-// 实机结论（2026-12-06）：快进中补算的 SET_MOTION 不会生效，角色会停在待机动作；
-// 只有跳到“所有在场角色都在此刻重新 SET_MOTION”的时间点，动作才由正常播放正确设置。
-enum class AnchorKind { Start, Motion, ChangeField };
+// Start=开头(0s)，Motion=动作安全点，ChangeField=切场点，Interval=长空白段/纯2D视频的均匀兜底刻度。
+enum class AnchorKind { Start, Motion, ChangeField, Interval };
 
 // 单个章节锚点。
 struct Anchor {
@@ -67,9 +66,11 @@ struct ScanOptions {
 // capacityWords 为可读字数；遇到未知 opcode 或参数越界即失败，不跳过。
 ScanResult ScanDsc(const int32_t* words, size_t capacityWords, const OpcodeTable& table, const ScanOptions& options);
 
-// 由动作安全点生成章节锚点：首个锚点固定为 0；与上一锚点相距不足 mergeNs 的丢弃（保留较早者）；
-// 不超过 endNs。不再补任何虚拟锚点。
-std::vector<Anchor> BuildAnchors(const std::vector<Anchor>& motionPoints, int64_t endNs, int64_t mergeNs);
+// 由候选点生成章节锚点：首个锚点固定为 0；与上一锚点相距不足 mergeNs 的丢弃（保留较早者）；不超过 endNs。
+// 当 maxGapNs > 0 时，若任意相邻锚点（或末尾到 endNs）间隔超过 1.5 * maxGapNs，自动按均匀步长（<= maxGapNs）
+// 补入 Interval 刻度，兼容纯 2D 视频 PV（如 PV265）或长无切场段落。
+std::vector<Anchor> BuildAnchors(const std::vector<Anchor>& motionPoints, int64_t endNs, int64_t mergeNs,
+                                 int64_t maxGapNs = 0);
 
 // 跳转命令。
 enum class SeekCommand { None, PrevChapter, NextChapter, Restart, Back, Forward, External, ShowTimeline, HideTimeline, ToggleTimeline };  // External：对外接口请求

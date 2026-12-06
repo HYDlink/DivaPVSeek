@@ -251,6 +251,28 @@ void TestRealDir(const OpcodeTable& t, const char* dir) {
     CHECK(bad == 0);
     CHECK(maxWords <= 45000);
 }
+void TestGapFillAnd2D() {
+    // 1. 纯 2D 视频 PV：无动作、无切场，180 秒按 15 秒均匀补出 Interval 刻度。
+    const auto a2d = BuildAnchors({}, 180'000'000'000, 1'000'000'000, 15'000'000'000);
+    CHECK(a2d.size() == 12);  // 0, 15, 30, ..., 165
+    CHECK(a2d.front().kind == AnchorKind::Start && a2d.front().timeNs == 0);
+    CHECK(a2d[1].kind == AnchorKind::Interval && a2d[1].timeNs == 15'000'000'000);
+    CHECK(a2d.back().kind == AnchorKind::Interval && a2d.back().timeNs == 165'000'000'000);
+
+    // 2. 混合切场与长空白段：仅对超过 1.5*15s 的区间补点。
+    std::vector<Anchor> cf = {
+        {10'000'000'000, AnchorKind::ChangeField, 1},
+        {70'000'000'000, AnchorKind::ChangeField, 2},
+        {80'000'000'000, AnchorKind::ChangeField, 3},
+    };
+    const auto mix = BuildAnchors(cf, 100'000'000'000, 1'000'000'000, 15'000'000'000);
+    // 0, 10, (25, 40, 55), 70, 80 -> 共 7 个
+    CHECK(mix.size() == 7);
+    CHECK(mix[2].kind == AnchorKind::Interval && mix[2].timeNs == 25'000'000'000);
+    CHECK(mix[3].kind == AnchorKind::Interval && mix[3].timeNs == 40'000'000'000);
+    CHECK(mix[4].kind == AnchorKind::Interval && mix[4].timeNs == 55'000'000'000);
+    CHECK(mix[5].kind == AnchorKind::ChangeField && mix[5].timeNs == 70'000'000'000);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -262,6 +284,7 @@ int main(int argc, char** argv) {
     CHECK(LoadTable(argv[1], t));
     TestSettings();
     TestAnchors();
+    TestGapFillAnd2D();
     TestSelection();
     if (t.Complete()) {
         TestSynthetic(t);
