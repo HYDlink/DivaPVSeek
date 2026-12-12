@@ -23,6 +23,10 @@ struct OpcodeTable {
     int opModeSelect = -1;
     int opMikuDisp = -1;
     int opSetMotion = -1;
+    int opDataCamera = -1;
+    int opEditCamera = -1;
+    int opSetCamera = -1;
+    int opMoveCamera = -1;
 
     // 按名称登记一个 opcode；返回 false 表示编号越界或参数数异常。
     bool Set(int op, int oldParams, int ftParams, const std::string& name);
@@ -59,7 +63,8 @@ struct ScanResult {
 struct ScanOptions {
     bool ftFormat = true;         // 使用 FT 参数数
     bool modeSelectShort = false; // MODE_SELECT 少一个参数（游戏类型 >= 5）
-    int64_t motionWindowNs = 250'000'000;  // 安全点判定窗口：各角色 SET_MOTION 允许的先后差
+    int64_t motionWindowNs = 250'000'000;  // 安全点判定窗口：各角色 SET_MOTION / 镜头重置允许的先后差
+    bool requireCameraSync = true;         // 若 DSC 含镜头指令，安全点须在窗口内同时重置镜头（避免长镜头从头播）
 };
 
 // 扫描 DSC 缓冲（与 pv_data+0xC 相同的 int32 布局，首字为签名时从下标 1 开始）。

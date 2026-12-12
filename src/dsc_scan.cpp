@@ -87,6 +87,10 @@ bool OpcodeTable::Set(int op, int oldParams, int ftParams, const std::string& na
     else if (name == "MODE_SELECT") opModeSelect = op;
     else if (name == "MIKU_DISP") opMikuDisp = op;
     else if (name == "SET_MOTION") opSetMotion = op;
+    else if (name == "DATA_CAMERA") opDataCamera = op;
+    else if (name == "EDIT_CAMERA") opEditCamera = op;
+    else if (name == "SET_CAMERA") opSetCamera = op;
+    else if (name == "MOVE_CAMERA") opMoveCamera = op;
     return true;
 }
 
@@ -110,9 +114,16 @@ ScanResult ScanDsc(const int32_t* words, size_t capacityWords, const OpcodeTable
     int64_t time = 0;
     int branch = 0;
     std::vector<MotionEvent> events;
+    std::vector<int64_t> cameraTimes;
+    auto hasCameraNear = [&](int64_t t) -> bool {
+        if (!options.requireCameraSync || cameraTimes.empty()) return true;
+        auto it = std::lower_bound(cameraTimes.begin(), cameraTimes.end(), t - options.motionWindowNs);
+        return it != cameraTimes.end() && *it <= t + options.motionWindowNs;
+    };
     auto finish = [&]() {
         r.motionPoints.clear();
         for (int64_t t : FindMotionPoints(events, options.motionWindowNs, r.performers)) {
+            if (!hasCameraNear(t)) continue;
             Anchor a{t, AnchorKind::Motion, 0};
             for (const Anchor& c : r.changeFields) {
                 if (c.timeNs == t) { a.field = c.field; break; }
@@ -166,6 +177,8 @@ ScanResult ScanDsc(const int32_t* words, size_t capacityWords, const OpcodeTable
                 if (motion) ++r.setMotions;
                 events.push_back(MotionEvent{time, motion, p[0], p[1], branch});
             }
+        } else if (op == table.opDataCamera || op == table.opEditCamera || op == table.opSetCamera || op == table.opMoveCamera) {
+            if (cameraTimes.empty() || cameraTimes.back() != time) cameraTimes.push_back(time);
         }
         i += 1 + static_cast<size_t>(params);
     }

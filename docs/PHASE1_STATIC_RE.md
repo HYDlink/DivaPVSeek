@@ -140,4 +140,6 @@ pv_game->current_time(+0x2D348) = pv_data_ctrl(&pv_data, delta, curr_time, ...);
 | 快进停止条件 | 遇到 `TIME >= 目标` 即停，**等于目标时刻的指令留给正常播放执行** → 跳到 SET_MOTION 时刻时动作由正常路径设置 | `0x24F37E` |
 | 暂停菜单重试 | ctrl 内 `0x2426A9` 调 restart，同一次 ctrl 内随后处理挂起跳转（`0x24286D`）——单段式与原生一致 | `0x242681`–`0x2428A1` |
 | 标题图状态 | `pv_game+0x2D3B0`（int32）：restart `0x2438D6` 写 0；`title_image_ctrl`（`0x24A409` 起）写 2/3 | `q.py disp 0x2D3B0` |
-| 待机动作推测 | restart 中 `0x455490(-1)` 等疑似角色延迟重置，覆盖同帧快进设置的动作；**未证实**，由 `free_seek` 实验验证 | `0x243884` |
+| 待机动作根因（实机证实） | `0x24F230` 在重放 DSC 前调 `0x24F130`，重放 `SET_MOTION`（`0x2506F7`）与 `DATA_CAMERA`（`0x250D10`/`0x250F75`）时，遇到 `dsc_time == start_time`（或无 `SET_PLAYDATA`）会把 `frame` 置 `0.0f`；且 `restart` 产生的 `pv_data+0x2BFC4` 缓冲帧（`帧+1` PV 时间仍为 `0.000 s`）会在 `帧+2` 把 `帧+0` 单独写入的动作帧/镜头冲回开头。在 `帧+2` 缓冲帧结束时读取 `pv_data+0x2C560/0x2C568`（动作记录表）与 `+0x2C820..0x2C830`（镜头记录表），调用 `replace_rob_motion`（`0x5082E0`）+ `0x509EB0/0x509EC0/0x509F10/0x4C6110` 与 `set_data_campv`（`0x2491A0`）+ `set_discontinuity2`（`0x2FC890`）已实机根治（PV045、PV262、《Hello, Worker》通过） | `0x25081E`、`0x250AB2`、`0x250F87`、`0x24EC0A` |
+| 练习模式差异 | `practice_active`（`0x23FC40`/`0x1E7B90`）在 `change_field`（`0x247D90`）与 `DATA_CAMERA`（`0x250D32`/`0x250F87`）中直接跳过正常舞台与镜头；原生快进未考虑完整 3D 观演或 2D 视频 | `callers 0x23fc40` / `0x1e7b90` |
+| 2D 视频重载限制 | `pv_game::restart` 对 `TaskMovie` 执行 `Unload` + 同步 `LoadWait` 重载视频，紧接着快进 `MOVIE_PLAY`（`0x25368D`）调 `0x4551F0`/`0x455400` 强行跳时间会导致解码器黑屏/音画脱节；纯 2D 视频 PV 当前保护不强切 | `0x2437E8`、`0x25368D` |

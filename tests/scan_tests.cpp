@@ -273,6 +273,34 @@ void TestGapFillAnd2D() {
     CHECK(mix[4].kind == AnchorKind::Interval && mix[4].timeNs == 55'000'000'000);
     CHECK(mix[5].kind == AnchorKind::ChangeField && mix[5].timeNs == 70'000'000'000);
 }
+
+void TestCameraSyncFilter(const OpcodeTable& t) {
+    // 模拟 Hello, Worker：0s 只有 1 条 DATA_CAMERA（长镜头），10s/20s 有 SET_MOTION；
+    // 10s 无镜头重置应被过滤，20s 同刻有 DATA_CAMERA 应保留。
+    std::vector<int32_t> w;
+    auto push = [&](int op, std::initializer_list<int32_t> args) {
+        w.push_back(op);
+        for (int32_t a : args) w.push_back(a);
+    };
+    w.push_back(0x14050921);
+    push(t.opTime, {0});
+    push(t.opDataCamera, {0, 1});
+    push(t.opSetMotion, {0, 1, -1, 1000});
+    push(t.opTime, {1000000});  // 10s：仅 SET_MOTION，无镜头重置
+    push(t.opSetMotion, {0, 2, -1, 1000});
+    push(t.opTime, {2000000});  // 20s：SET_MOTION + DATA_CAMERA 同刻重置
+    push(t.opDataCamera, {0, 2});
+    push(t.opSetMotion, {0, 3, -1, 1000});
+    push(t.opTime, {3000000});
+    push(t.opPvEnd, {});
+    push(t.opEnd, {});
+
+    ScanOptions opt;
+    const ScanResult r = ScanDsc(w.data(), w.size(), t, opt);
+    CHECK(r.ok);
+    CHECK(r.motionPoints.size() == 1);
+    CHECK(r.motionPoints[0].timeNs == 20'000'000'000);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -288,6 +316,7 @@ int main(int argc, char** argv) {
     TestSelection();
     if (t.Complete()) {
         TestSynthetic(t);
+        TestCameraSyncFilter(t);
         for (int i = 2; i < argc; ++i) TestRealDir(t, argv[i]);
     }
     std::printf("通过 %d，失败 %d\n", g_pass, g_fail);

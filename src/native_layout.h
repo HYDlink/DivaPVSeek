@@ -20,13 +20,22 @@ inline constexpr uintptr_t kPvGameRestart = 0x2436F0;
 // [ReDIVA] aet_manager_add_aet_args：uint32_t(const AetArgs*, uint32_t)，创建 2D AET 播放对象；
 // AetArgs+0x00 为 scene/aet_id，+0x08 为 layer_name（const char*）。
 inline constexpr uintptr_t kAetManagerAddAetArgs = 0x2CA220;
-// [ReDIVA] rob_chara 动作帧与 OPD/皮肤同步（0x24F130 与 SET_MOTION 0x250B23-0x250B56 已核对）：
+// [ReDIVA] rob_chara 动作替换、帧与 OPD/皮肤同步（0x24F130 与 SET_MOTION 0x250B23-0x250B85 已核对）：
+// replace_rob_motion: uint8(void* rob_chr, uint32 motion_id, float frame, float blend_dur, uint8 blend, uint8 unk, int32 blend_type)
 // get_frame: float(void* rob_chr); set_frame: void(void* rob_chr, float frame);
-// reset_data / skin_param: void(void* rob_chr, const uint32_t* motion_id, const float* dsc_frame)。
+// reset_data / skin_param: void(void* rob_chr, const uint32_t* motion_id, const float* dsc_frame);
+// set_motion_step: void(void* rob_chr, float step); pv_expression_array_set_motion: uint8(int64 rob_id, uint32 motion_id)。
+inline constexpr uintptr_t kRobCharaReplaceMotion = 0x5082E0;
 inline constexpr uintptr_t kRobCharaGetFrame = 0x509FD0;
 inline constexpr uintptr_t kRobCharaSetFrame = 0x509FB0;
 inline constexpr uintptr_t kRobCharaSetMotionResetData = 0x509EB0;
 inline constexpr uintptr_t kRobCharaSetMotionSkinParam = 0x509EC0;
+inline constexpr uintptr_t kRobCharaSetMotionStep = 0x509F10;
+inline constexpr uintptr_t kPvExpressionSetMotion = 0x4C6110;
+// [ReDIVA] 镜头与不连续标记（DATA_CAMERA 0x250FBD-0x250FD1 已核对）：
+// set_data_campv: void(uint8* pv_game, int32 id, int32 index, float frame); set_discontinuity2: void()。
+inline constexpr uintptr_t kPvGameSetDataCamPv = 0x2491A0;
+inline constexpr uintptr_t kCameraSetDiscontinuity = 0x2FC890;
 
 // [自拟，DivaInGameSearch 已核对] const char*()，返回形如 "lang2/cn" 的游戏语言目录；调用前核对 0x239835 处的 call。
 inline constexpr uintptr_t kGetLanguageDirectory = 0x2C8D30;
@@ -87,6 +96,12 @@ inline constexpr size_t kPvLastMotionFrameSpeed = 0x00;    // float
 inline constexpr size_t kPvLastMotionId = 0x04;            // uint32
 inline constexpr size_t kPvLastMotionFrame = 0x08;         // float
 inline constexpr size_t kPvLastMotionDscTime = 0x20;       // int64 纳秒
+// DATA_CAMERA（0x250F87-0x250FB6）记录最近一次设置镜头的完整参数：
+inline constexpr size_t kPvDataLastCamFlag = 0x2C820;      // uint8：是否启用
+inline constexpr size_t kPvDataLastCamId = 0x2C824;        // int32：id (0/1/2)
+inline constexpr size_t kPvDataLastCamIndex = 0x2C828;     // int32：index
+inline constexpr size_t kPvDataLastCamFrame = 0x2C82C;     // float：frame
+inline constexpr size_t kPvDataLastCamDscTime = 0x2C830;   // int64 纳秒
 
 // opcode 26（MODE_SELECT）在 FT 格式且游戏类型 >= 5 时少消费一个参数（0x24DC60）。
 inline constexpr int kModeSelectShortTypeMin = 5;

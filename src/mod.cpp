@@ -35,9 +35,14 @@ namespace nl = pvseek::native;
 using PvGameCtrlFn = int(__fastcall*)(uint8_t* pvGame, float delta, int64_t currTimeNs);
 using PvGameRestartFn = void(__fastcall*)(uint8_t* pvGame, int64_t arg);
 using AetManagerAddArgsFn = uint32_t(__fastcall*)(const uint8_t* aetArgs, uint32_t unk);
+using RobCharaReplaceMotionFn = uint8_t(__fastcall*)(void* robChara, uint32_t motionId, float frame, float blendDuration,
+                                                     uint8_t blend, uint8_t unk, int32_t blendType);
 using RobCharaGetFrameFn = float(__fastcall*)(void* robChara);
-using RobCharaSetFrameFn = void(__fastcall*)(void* robChara, float frame);
 using RobCharaMotionSyncFn = void(__fastcall*)(void* robChara, const uint32_t* motionId, const float* dscFrame);
+using RobCharaSetStepFn = void(__fastcall*)(void* robChara, float step);
+using PvExpressionSetMotionFn = uint8_t(__fastcall*)(int64_t robId, uint32_t motionId);
+using PvGameSetDataCamPvFn = void(__fastcall*)(uint8_t* pvGame, int32_t id, int32_t index, float frame);
+using CameraSetDiscontinuityFn = void(__fastcall*)();
 
 // ---------------- 全局状态（仅游戏主线程在 Hook 中访问，Init/PostInit 例外） ----------------
 uintptr_t g_base = 0;
@@ -268,6 +273,7 @@ bool RefreshChapters(uint8_t* g, bool logDetail) {
     ScanOptions opt;
     opt.ftFormat = Field<uint8_t>(PvData(g), nl::kPvDataFormatFlag) != 0;
     opt.modeSelectShort = ReadGameType() >= nl::kModeSelectShortTypeMin;
+    opt.requireCameraSync = false;  // 方案 2 由 SyncCameraAfterSeek 主动同步长镜头，无需因长镜头过滤安全点
     const ScanResult r = ScanDsc(g_dscCopy.data(), g_dscCopy.size(), g_opcodes, opt);
     const uint64_t h = HashWords(g_dscCopy.data(), std::min(r.endWord + 1, g_dscCopy.size()));
     if (g_chapters.hash == h && (g_chapters.valid || !r.ok)) {
@@ -283,32 +289,33 @@ bool RefreshChapters(uint8_t* g, bool logDetail) {
         return false;
     }
     g_chapters.endNs = r.pvEndTimeNs > 0 ? r.pvEndTimeNs : r.lastTimeNs;
-    // 合并动作安全点与所有 CHANGE_FIELD 切场点，并对超过 1.5*15s 的长空白段（含纯 2D 视频 PV）自动均匀补点。
-    constexpr int64_t kMaxAnchorGapNs = 15'000'000'000;
-    const std::vector<Anchor> merged = MergeSources(r.motionPoints, r.changeFields);
-    g_chapters.anchors =
-        BuildAnchors(merged, g_chapters.endNs, static_cast<int64_t>(g_settings.mergeSeconds * 1e9), kMaxAnchorGapNs);
+    // 方案 2 策略：3D PV（含 SET_MOTION，如 PV045 / Hello, Worker）合并动作点与切场点，配合动作+镜头原生帧同步；
+    // 纯 2D 视频 PV（SET_MOTION == 0，如 PV265）继续保护不强切（仅保留 0:00.0 回到开头），避免视频重载崩坏。
+    const bool allowChangeFields = r.setMotions > 0 || g_settings.freeSeek;
+    g_chapters.anchors = BuildAnchors(allowChangeFields ? MergeSources(r.motionPoints, r.changeFields) : r.motionPoints,
+                                      g_chapters.endNs, static_cast<int64_t>(g_settings.mergeSeconds * 1e9));
     g_chapters.valid = true;
-    Log("DSC 扫描完成：%zu 条指令，CHANGE_FIELD %zu 个，SET_MOTION %zu 条，角色 %d 个，动作安全点 %zu 个，PV 结束 %.2f s，章节锚点 %zu 个（FT=%d，MODE_SELECT 短=%d）",
+    Log("DSC 扫描完成：%zu 条指令，CHANGE_FIELD %zu 个，SET_MOTION %zu 条，角色 %d 个，安全点 %zu 个，PV 结束 %.2f s，章节锚点 %zu 个（FT=%d，MODE_SELECT 短=%d）",
         r.commands, r.changeFields.size(), r.setMotions, r.performers, r.motionPoints.size(), g_chapters.endNs / 1e9,
         g_chapters.anchors.size(), opt.ftFormat, opt.modeSelectShort);
-    if (g_chapters.anchors.size() <= 1) Log("  该 PV 无可用章节锚点，只能回到开头");
+    if (g_chapters.anchors.size() <= 1) {
+        Log("  %s", r.setMotions == 0 ? "该 PV 无 3D 动作（2D 视频/纯背景），暂保护仅保留回到开头"
+                                      : "该 PV 没有可用切场或安全点，只能回到开头");
+    }
     if (logDetail) {
         std::string line;
         for (size_t i = 0; i < g_chapters.anchors.size(); ++i) {
             const Anchor& a = g_chapters.anchors[i];
-            const char* tag = a.kind == AnchorKind::Start ? "^"
-                            : (a.kind == AnchorKind::Interval ? "~"
-                            : (a.field ? "#" : ""));
             char buf[48];
-            std::snprintf(buf, sizeof(buf), "%s%.2f%s", i ? " " : "", a.timeNs / 1e9, tag);
+            std::snprintf(buf, sizeof(buf), "%s%.2f%s", i ? " " : "", a.timeNs / 1e9,
+                          a.kind == AnchorKind::Start ? "^" : (a.field ? "#" : ""));
             line += buf;
             if (line.size() > 900) {
                 Log("  锚点：%s", line.c_str());
                 line.clear();
             }
         }
-        if (!line.empty()) Log("  锚点（^ 开头，# 切场，~ 均匀补点）：%s", line.c_str());
+        if (!line.empty()) Log("  锚点（^ 为开头，# 为同时切场）：%s", line.c_str());
     }
     return true;
 }
@@ -389,6 +396,7 @@ bool CanSeek(uint8_t* g, std::string& reason) {
 // ---------------- 跳转后读回核对 ----------------
 struct Verify {
     bool active = false;
+    bool postSyncPending = false;  // 缓冲帧结束（PV 时间首次 > 0）时二次校验动作/镜头是否被冲回第 0 帧
     int64_t targetNs = 0;
     LARGE_INTEGER start{};
     int frames = 0;
@@ -399,26 +407,45 @@ struct Verify {
 Verify g_verify;
 LARGE_INTEGER g_qpf{};
 
+void SyncSceneAfterSeek(uint8_t* g, int64_t targetNs, const char* stage, bool forceCamera);
+
+float ReadRob0FrameRaw(uint8_t* g) {
+    __try {
+        uint8_t* pd = PvData(g);
+        void* robChara = nullptr;
+        std::memcpy(&robChara, pd + nl::kPvDataPlayData + nl::kPvPlayDataRobChara, sizeof(robChara));
+        if (!robChara) return -1.0f;
+        return reinterpret_cast<RobCharaGetFrameFn>(g_base + nl::kRobCharaGetFrame)(robChara);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1.0f;
+    }
+}
+
 double SecondsSince(const LARGE_INTEGER& t0) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     return static_cast<double>(now.QuadPart - t0.QuadPart) / static_cast<double>(g_qpf.QuadPart);
 }
 
-// 每帧输出跳转后的时间读回：第 1、2、10 帧与约 1 秒、3 秒处。
+// 每帧输出跳转后的时间读回：第 1、2、10 帧与约 1 秒、3 秒处；PV 时间首次 > 0 时做一次动作/镜头防冲回校验。
 void TickVerify(uint8_t* g) {
     if (!g_verify.active) return;
     ++g_verify.frames;
     const double el = SecondsSince(g_verify.start);
-    const double cur = PvCurrTimeNs(g) / 1e9;
+    const int64_t curNs = PvCurrTimeNs(g);
+    if (g_verify.postSyncPending && curNs > 0 && g_verify.targetNs > 0) {
+        g_verify.postSyncPending = false;
+        SyncSceneAfterSeek(g, curNs, "缓冲帧后校验", true);
+    }
+    const double cur = curNs / 1e9;
     const double expect = g_verify.targetNs / 1e9 + el;
     bool log = g_verify.frames == 1 || g_verify.frames == 2 || g_verify.frames == 10;
     if (!g_verify.logged1s && el >= 1.0) { log = true; g_verify.logged1s = true; }
     if (!g_verify.logged3s && el >= 3.0) { log = true; g_verify.logged3s = true; g_verify.active = false; }
     if (log) {
-        Log("  读回 帧+%d 实耗 %.3f s：PV 时间 %.3f s，期望约 %.3f s，偏差 %+.3f s，游标 %d，静音淡入 %d/%d",
+        Log("  读回 帧+%d 实耗 %.3f s：PV 时间 %.3f s，期望约 %.3f s，偏差 %+.3f s，游标 %d，静音淡入 %d/%d，角色0帧 %.1f",
             g_verify.frames, el, cur, expect, cur - expect, Field<int32_t>(PvData(g), nl::kPvDataCursor),
-            Field<uint8_t>(g, nl::kSeekMuteFade), Field<int32_t>(g, nl::kSeekFrameCounter));
+            Field<uint8_t>(g, nl::kSeekMuteFade), Field<int32_t>(g, nl::kSeekFrameCounter), ReadRob0FrameRaw(g));
     }
 }
 
@@ -490,24 +517,29 @@ struct Phase2 {
 };
 Phase2 g_phase2;
 
-// SEH 保护的单角色动作帧与 OPD/皮肤参数补齐（不含 C++ 对象）。
-// 返回：0 无需修改，1 已补齐，-1 异常。
-int SyncSingleRobMotionRaw(void* robChara, uint32_t motionId, float wantFrame, float& outBefore, float& outAfter) {
+// SEH 保护：走引擎原生 replace_rob_motion 完整链路重设单角色动作（含 OPD、皮肤、步速、表情）。
+// 返回：0 无需修改，1 已重设，-1 异常。
+int ReplaceSingleRobMotionRaw(int rob, void* robChara, uint32_t motionId, float wantFrame, float frameSpeed,
+                              float& outBefore, float& outAfter) {
     outBefore = 0.0f;
     outAfter = 0.0f;
     __try {
         auto getFrame = reinterpret_cast<RobCharaGetFrameFn>(g_base + nl::kRobCharaGetFrame);
-        auto setFrame = reinterpret_cast<RobCharaSetFrameFn>(g_base + nl::kRobCharaSetFrame);
+        auto replaceMot = reinterpret_cast<RobCharaReplaceMotionFn>(g_base + nl::kRobCharaReplaceMotion);
         auto resetData = reinterpret_cast<RobCharaMotionSyncFn>(g_base + nl::kRobCharaSetMotionResetData);
         auto skinParam = reinterpret_cast<RobCharaMotionSyncFn>(g_base + nl::kRobCharaSetMotionSkinParam);
+        auto setStep = reinterpret_cast<RobCharaSetStepFn>(g_base + nl::kRobCharaSetMotionStep);
+        auto setExpr = reinterpret_cast<PvExpressionSetMotionFn>(g_base + nl::kPvExpressionSetMotion);
         outBefore = getFrame(robChara);
         if (wantFrame <= 2.0f || outBefore + 2.0f >= wantFrame) {
             outAfter = outBefore;
             return 0;
         }
-        setFrame(robChara, wantFrame);
+        const uint8_t set = replaceMot(robChara, motionId, wantFrame, 0.0f, 1, 0, 2);
         resetData(robChara, &motionId, &wantFrame);
         skinParam(robChara, &motionId, &wantFrame);
+        setStep(robChara, frameSpeed);
+        if (set) setExpr(static_cast<int64_t>(rob), motionId);
         outAfter = getFrame(robChara);
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -515,10 +547,23 @@ int SyncSingleRobMotionRaw(void* robChara, uint32_t motionId, float wantFrame, f
     }
 }
 
-// 原生快进（0x24F230）中 SET_MOTION 遇到 dsc_time == motion->time（或无 SET_PLAYDATA，如 PV045）时
-// 会把动作帧置为 0。此处读取 SET_MOTION 写入的最近记录表（pv_data+0x2C560/0x2C568），将落后的在场角色
-// 动作帧推进到 (targetNs - dscTimeNs) * 60 * frameSpeed，并同步 OPD/皮肤参数。
-void SyncMotionFramesAfterSeek(uint8_t* g, int64_t targetNs) {
+// SEH 保护：调用原生 set_data_campv + set_discontinuity2 同步长镜头帧（解决 Hello, Worker 等长镜头重头播）。
+bool SyncCameraRaw(uint8_t* g, int32_t id, int32_t index, float wantFrame) {
+    __try {
+        auto setCam = reinterpret_cast<PvGameSetDataCamPvFn>(g_base + nl::kPvGameSetDataCamPv);
+        auto setDisc = reinterpret_cast<CameraSetDiscontinuityFn>(g_base + nl::kCameraSetDiscontinuity);
+        setCam(g, id, index, wantFrame);
+        setDisc();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// 方案 2 核心：原生快进（0x24F230）中 SET_MOTION 与 DATA_CAMERA 在 dsc_time == motion/cam.time 时都会把 frame 置 0。
+// 此处读取它们留下的最近记录表（pv_data+0x2C560/0x2C568 与 +0x2C820..0x2C830），走原生 replace_rob_motion 与
+// set_data_campv 完整链路把落后动作与长镜头精准定位到目标时间对应帧。
+void SyncSceneAfterSeek(uint8_t* g, int64_t targetNs, const char* stage, bool forceCamera) {
     if (targetNs <= 0) return;
     uint8_t* pd = PvData(g);
     for (int rob = 0; rob < 6; ++rob) {
@@ -529,7 +574,7 @@ void SyncMotionFramesAfterSeek(uint8_t* g, int64_t targetNs) {
         uint8_t disp = 0;
         if (!SafeCopy(&robChara, play + nl::kPvPlayDataRobChara, sizeof(robChara)) || !robChara) continue;
         if (!SafeCopy(&disp, play + nl::kPvPlayDataDisp, sizeof(disp)) || disp == 0) continue;
-        const uint8_t* rec = pd + nl::kPvDataLastMotionTable + static_cast<size_t>(rob) * nl::kPvLastMotionEntrySize;
+        uint8_t* rec = pd + nl::kPvDataLastMotionTable + static_cast<size_t>(rob) * nl::kPvLastMotionEntrySize;
         float frameSpeed = 0.0f;
         uint32_t motionId = 0;
         int64_t dscTimeNs = 0;
@@ -539,15 +584,37 @@ void SyncMotionFramesAfterSeek(uint8_t* g, int64_t targetNs) {
             continue;
         }
         if (frameSpeed <= 0.0f || targetNs <= dscTimeNs) continue;
-        const double elapsedSec = static_cast<double>(targetNs - dscTimeNs) / 1e9;
-        const float wantFrame = static_cast<float>(elapsedSec * 60.0 * static_cast<double>(frameSpeed));
+        const float wantFrame =
+            static_cast<float>((static_cast<double>(targetNs - dscTimeNs) / 1e9) * 60.0 * static_cast<double>(frameSpeed));
         float before = 0.0f, after = 0.0f;
-        const int rc = SyncSingleRobMotionRaw(robChara, motionId, wantFrame, before, after);
+        const int rc = ReplaceSingleRobMotionRaw(rob, robChara, motionId, wantFrame, frameSpeed, before, after);
         if (rc == 1) {
-            Log("  动作帧补齐：角色 %d motion=%u dsc=%.2fs speed=%.3f 帧 %.1f → %.1f（目标 %.1f）", rob, motionId,
+            SetField<float>(rec, nl::kPvLastMotionFrame, after);
+            Log("  [%s] 动作重设：角色 %d motion=%u dsc=%.2fs speed=%.3f 帧 %.1f → %.1f（目标 %.1f）", stage, rob, motionId,
                 dscTimeNs / 1e9, frameSpeed, before, after, wantFrame);
         } else if (rc < 0) {
-            Log("  动作帧补齐异常：角色 %d motion=%u（已安全捕获）", rob, motionId);
+            Log("  [%s] 动作重设异常：角色 %d motion=%u（已安全捕获）", stage, rob, motionId);
+        }
+    }
+    uint8_t camEnable = 0;
+    int32_t camId = 0, camIndex = 0;
+    float camFrame = 0.0f;
+    int64_t camDscTime = 0;
+    if (SafeCopy(&camEnable, pd + nl::kPvDataLastCamFlag, sizeof(camEnable)) && camEnable != 0 &&
+        SafeCopy(&camId, pd + nl::kPvDataLastCamId, sizeof(camId)) &&
+        SafeCopy(&camIndex, pd + nl::kPvDataLastCamIndex, sizeof(camIndex)) &&
+        SafeCopy(&camFrame, pd + nl::kPvDataLastCamFrame, sizeof(camFrame)) &&
+        SafeCopy(&camDscTime, pd + nl::kPvDataLastCamDscTime, sizeof(camDscTime)) &&
+        targetNs > camDscTime) {
+        const float wantCamFrame = static_cast<float>((static_cast<double>(targetNs - camDscTime) / 1e9) * 60.0);
+        if (wantCamFrame > 2.0f && (forceCamera || camFrame + 2.0f < wantCamFrame)) {
+            if (SyncCameraRaw(g, camId, camIndex, wantCamFrame)) {
+                SetField<float>(pd, nl::kPvDataLastCamFrame, wantCamFrame);
+                Log("  [%s] 镜头同步：id=%d index=%d dsc=%.2fs 帧 %.1f → %.1f（强制=%d）", stage, camId, camIndex,
+                    camDscTime / 1e9, camFrame, wantCamFrame, forceCamera ? 1 : 0);
+            } else {
+                Log("  [%s] 镜头同步异常：id=%d index=%d（已安全捕获）", stage, camId, camIndex);
+            }
         }
     }
 }
@@ -574,7 +641,7 @@ int RunNativeSeek(uint8_t* g, float delta, int64_t currTimeNs, int64_t targetNs,
     }
     const int ret = g_origCtrl(g, delta, currTimeNs);
     const bool consumed = Field<uint8_t>(g, nl::kSeekPending) == 0;
-    if (targetNs > 0 && consumed) SyncMotionFramesAfterSeek(g, targetNs);
+    if (targetNs > 0 && consumed) SyncSceneAfterSeek(g, targetNs, "快进后", false);
     Log("  原生快进%s；PV 时间 %.3f s，游标 %d，时钟基准 %lld，偏移 %lld，ctrl 返回 %d，标题图状态 %d→%d",
         targetNs > 0 ? (consumed ? "已执行（挂起标志已清）" : "未执行（挂起标志仍为 1）") : "不需要",
         PvCurrTimeNs(g) / 1e9, Field<int32_t>(PvData(g), nl::kPvDataCursor),
@@ -583,6 +650,7 @@ int RunNativeSeek(uint8_t* g, float delta, int64_t currTimeNs, int64_t targetNs,
         Field<int32_t>(g, nl::kPvGameTitleImageState));
     g_verify = Verify{};
     g_verify.active = true;
+    g_verify.postSyncPending = targetNs > 0 && consumed;
     g_verify.targetNs = targetNs;
     QueryPerformanceCounter(&g_verify.start);
     return ret;

@@ -1,10 +1,10 @@
-# DivaPVSeek 现状与交接（2026-12-06，鼠标点选版）
+# DivaPVSeek 现状与交接（2026-12-07，v0.1.1）
 
 新对话接手时先读本文件，再读 [README](../README.md)、[VERIFICATION](VERIFICATION.md)、[PHASE1_STATIC_RE](PHASE1_STATIC_RE.md)。
 
 ## 一句话现状
 
-已部署到游戏 `mods\DivaPVSeek`（最新部署：`artifacts\deployment\20261206-122151`）。离线构建与测试全部通过（`通过 71，失败 0`，ctest 2/2）。**用户已实机确认提示条与进度条可用、暂停选点正常；本轮已修复热键冲突（改为 `Ctrl+Up/Down`）、退出 PV 自动隐藏、暂停→继续播放自动收起，以及 X 曲包曲名牌背景+文字重播（待用户实机最终确认文字已消）。** 版本号未改。
+版本号已按用户要求更新至 **`0.1.1`**，已部署到游戏 `mods\DivaPVSeek`（最新部署：`artifacts\deployment\20261207-024412`）并打包 Release ZIP（`../releases/DivaPVSeek-v0.1.1.zip`）。离线构建与测试全部通过（`通过 83，失败 0`，ctest 2/2）。**用户已实机验证通过 `PV045《Dear》`（整曲单动作长镜）、`PV262` 与 `《Hello, Worker》`（整曲长镜头）的动作与镜头同步，以及暂停底部鼠标悬浮唤醒。**
 
 ## 已实机确认（用户反馈 1，0.1.0）
 
@@ -24,6 +24,8 @@
 | 暂停鼠标点选 | 暂停中按过跳转键（或 `show_on_pause = 1`）后时间轴固定显示；悬停显示吸附落点与时间气泡，点击/拖动即选点，点回当前位置取消；鼠标在提示条上时吞掉鼠标消息（窗口消息链，首次固定显示时安装，保留原链）；系统光标被隐藏时自绘箭头 | `overlay.cpp` `HandleMouse` / `SeekWndProc`；`mod.cpp` `OnFrame`、`g_pausePinned` |
 | 手动显示/收起 | `Ctrl+Up` 显示 / `Ctrl+Down` 收起（兼容旧键 `toggle_timeline`，避开 DivaDSCTimeline `Ctrl+T`）；播放中展开常驻（点击直接跳转），暂停中展开仅本次暂停有效、继续播放一律自动收起；退出 PV 经 `lastCtrlTick` 250ms 心跳超时立即隐藏并重置状态 | `mod.cpp` `g_viewShown` / `g_pausePinned` / `g_wasPaused` / `IsCtrlFreshLocked`；`overlay.cpp` `HandleMouse` |
 | X 曲包曲名牌拦截 | Hook 游戏原生 `aet_manager_add_aet_args`（`0x2CA220`），仅在非零跳转后 8 帧内拦截 `tit_*` / `title*` / `txt01`~`txt04` 并返回 `0`，解决 `XSongPack.dll` 未 Hook 快进导致补跑 `CREDIT_TITLE` 重播曲名背景与文字 | `native_layout.h` `kAetManagerAddAetArgs`；`mod.cpp` `HookAddAetArgs` |
+| 3D 动作与长镜头同步（v0.1.1 已实机通过） | 快进后读取 `SET_MOTION` 记录表（`pv_data+0x2C560/0x2C568`）与 `DATA_CAMERA` 记录表（`+0x2C820..0x2C830`），并在缓冲帧结束（`帧+2`，PV 时间首次 > 0）时走原生 `replace_rob_motion`（`0x5082E0`）+ OPD/皮肤/步速/表情同步与 `set_data_campv`（`0x2491A0`）+ `set_discontinuity2`（`0x2FC890`）强制校准；3D PV 合并动作点与 `CHANGE_FIELD`，2D 视频 PV（`setMotions == 0`）保护仅留回到开头 | `native_layout.h`；`mod.cpp` `SyncSceneAfterSeek` / `TickVerify` |
+| 暂停底部悬浮唤醒（v0.1.1） | 暂停中未 pinned 时，鼠标移入底部时间轴热区 0.12s 快速淡入并启用鼠标点选，移开后停留 0.45s 再以 0.20s 快速淡出隐藏（已选目标继续保留，继续播放生效） | `overlay.cpp` `UpdatePauseHoverWake` |
 | 对外接口 v1 | `PvSeek_GetApiVersion/GetState/GetAnchors/RequestSeek/SetOverlaySuppressed`；请求吸附到最近锚点，在下一次 ctrl 执行，暂停中则转为选点 | `seek_api.h`；`mod.cpp` 末尾 |
 | 多语言 | `locales/{zh-CN,en,ja}.toml` → I18nGen 内嵌；`language=auto` 时读游戏语言（`0x2C8D30`，先核对 `0x239835` 处的 call 字节） | `src/ui/i18n.*`；`mod.cpp` `ReadGameLanguage` |
 
@@ -45,7 +47,7 @@
 - **Enter 暂停与 F2 菜单的区分**：用户说明 Enter 是暂停、F2 是弹出菜单。插件用 `+0x2DBE9/0x2DBEA/0x2DBE8` 判断“暂停”，F2 菜单是否也会置这些标志尚未逆向区分。显示/收起热键保持 `Ctrl+T`（用户确认）。
 
 - **PV247 闪光**：快进时重放的每个 CHANGE_FIELD 都会触发 Glitter `LoadScene`，一次性特效在跳转点一起重播。要修就得在快进期间拦截特效加载，尚未动手。
-- **只在开头 SET_MOTION 的 PV**（如 pv_001）没有安全点，只能回到开头。取决于 `free_seek` 的实验结果。
+- **纯 2D 视频 PV（如 `PV265`）**：`pv_game::restart` 会对 `TaskMovie` 执行 `Unload` + `LoadWait` 重载视频，强切会导致黑屏/卡顿/音画错位；当前策略为 `setMotions == 0` 时保护不强切（仅保留回到开头）。后续可单独探索方案 3（不走 `restart` 的原地 `TaskMovie` Seek）。
 - **许可**：`src/ui/*` 与 `tools/i18n_gen.cpp` 来自 DivaInGameSearch，许可是 AGPL-3.0-or-later，因此 DLL 也成了 AGPL 衍生作品。已写入 `THIRD_PARTY_NOTICES.md`。项目还没有 LICENSE 文件，需要作者决定。
 - **与 DivaDSCTimeline 整合**：用户已决定先导出接口、暂不合并。DivaDSCTimeline 的 `src/mod` 今天 09:32 被改过，可能是别的对话改的；本项目没有动它。接入时由 Timeline 侧 `GetProcAddress` 调用，并调用 `PvSeek_SetOverlaySuppressed(1)`。
 

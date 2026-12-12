@@ -32,4 +32,5 @@
 - ReDIVA 为街机版参考，PC 1.03 的 RVA、结构体偏移与枚举数值必须经 `DivaMegaMix.exe`（`SizeOfImage=602353664`）实机/反汇编核对；注意 MSVC LTCG 易失寄存器保护。
 - 自动单测、离屏 WARP 预览、静态反汇编不能冒充实际游戏通过；实机验收须保留前进/倒退跳转前后截图并开图核对，配合时间戳与字段读回。
 - 键盘/界面自动化统一使用 AutoHotkey v2，逐步断言、失败即停；不得强杀游戏、自动演奏或未授权改写存档/其他 Mod/加载顺序。
+- 构建与部署遵循父目录 [../AGENTS.md](../AGENTS.md)：构建并通过单测后**实时复检** `DivaMegaMix.exe`，未运行则直接执行部署脚本，运行中跳过且不强杀。
 - 禁止修改 `../shared/thirdparty/ReDIVA`、已提取 CPK/FARC 资产树及 `../DivaInGameSearch` 等只读事实源。

@@ -304,15 +304,12 @@ int64_t PanelEnd(const OverlayModel& m) {
     return std::max<int64_t>(m.endNs, std::max(m.nowNs, std::max(m.toastFromNs, m.toastToNs)) + 1);
 }
 
-// 鼠标 x → 目标时间：靠近锚点（1.2s 内）磁吸到锚点，其余位置支持精确落点（不超过结束前 1 秒）。
+// 鼠标 x → 目标时间：默认严格吸附到最近安全锚点；实验 free_seek 下取精确时间（不超过结束前 1 秒）。
 int64_t TargetAtX(const Layout& l, const OverlayModel& m, float x) {
     const float f = std::clamp((x - l.bx0) / std::max(1.0f, l.bx1 - l.bx0), 0.0f, 1.0f);
     const int64_t end = PanelEnd(m);
     const int64_t raw = static_cast<int64_t>(static_cast<double>(end) * f);
-    if (!m.freeSeek && m.anchors && !m.anchors->empty()) {
-        const int64_t snapped = SnapToNearestAnchor(raw, *m.anchors);
-        if (std::llabs(snapped - raw) <= 1'200'000'000) return snapped;
-    }
+    if (!m.freeSeek && m.anchors && !m.anchors->empty()) return SnapToNearestAnchor(raw, *m.anchors);
     const int64_t limit = m.endNs > 1'000'000'000 ? m.endNs - 1'000'000'000 : m.endNs;
     return std::clamp<int64_t>(raw, 0, std::max<int64_t>(0, limit));
 }
