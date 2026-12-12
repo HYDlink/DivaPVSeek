@@ -1,6 +1,10 @@
 # DivaPVSeek
 
+[English](README.en.md) · 简体中文
+
 《初音未来 Project DIVA Mega Mix+》（PC 1.03）DivaModLoader 插件：在 **PV 鉴赏** 中快速倒退/快进、回到开头，或通过底部时间轴点击跳转。
+
+[演示视频](https://www.bilibili.com/video/BV1KpCuzhECN/)
 
 ![DivaPVSeek 底部时间轴暂停选点实机截图](docs/images/pv-seek-timeline.jpg)
 
