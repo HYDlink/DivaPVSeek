@@ -2,6 +2,8 @@
 
 《初音未来 Project DIVA Mega Mix+》（PC 1.03）DivaModLoader 插件：在 **PV 鉴赏** 中快速倒退/快进、回到开头，或通过底部时间轴点击跳转。
 
+![DivaPVSeek 底部时间轴暂停选点实机截图](docs/images/pv-seek-timeline.jpg)
+
 ## 安装方法
 
 1. 在 [Releases](https://github.com/HYDlink/DivaPVSeek/releases) 下载最新 `DivaPVSeek-v*.zip`。
