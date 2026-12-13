@@ -9,6 +9,21 @@
 
 namespace pvseek {
 
+// 快进后的缓冲期只固定道具帧，时钟恢复后对全场景做最后一次校验。
+enum class SeekSync { None, HoldItems, AlignScene };
+
+// 根据原生时钟判断本次回调的同步范围，兼容没有缓冲帧和多帧缓冲。
+constexpr SeekSync NextSeekSync(bool pending, int64_t targetNs, int64_t currentNs) {
+    if (!pending || targetNs <= 0) return SeekSync::None;
+    return currentNs <= 0 ? SeekSync::HoldItems : SeekSync::AlignScene;
+}
+
+// 以原生道具启用时间为零点。未启用或尚未开始返回负值，首帧也需要抵消快进增量。
+constexpr float ItemFrameAt(int64_t targetNs, int64_t startNs) {
+    if (startNs < 0 || targetNs < startNs) return -1.0f;
+    return static_cast<float>((targetNs - startNs) / 1e9 * 60.0);
+}
+
 // 暂停中按一次热键后的选点结果。
 struct SelectionStep {
     enum class Kind { Select, Cancel, NoTarget };

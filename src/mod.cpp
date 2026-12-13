@@ -5,6 +5,7 @@
 #include <share.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -35,6 +36,7 @@ namespace nl = pvseek::native;
 using PvGameCtrlFn = int(__fastcall*)(uint8_t* pvGame, float delta, int64_t currTimeNs);
 using PvGameRestartFn = void(__fastcall*)(uint8_t* pvGame, int64_t arg);
 using AetManagerAddArgsFn = uint32_t(__fastcall*)(const uint8_t* aetArgs, uint32_t unk);
+using GetInputStateFn = void*(__fastcall*)(int player);
 using RobCharaReplaceMotionFn = uint8_t(__fastcall*)(void* robChara, uint32_t motionId, float frame, float blendDuration,
                                                      uint8_t blend, uint8_t unk, int32_t blendType);
 using RobCharaGetFrameFn = float(__fastcall*)(void* robChara);
@@ -43,16 +45,26 @@ using RobCharaSetStepFn = void(__fastcall*)(void* robChara, float step);
 using PvExpressionSetMotionFn = uint8_t(__fastcall*)(int64_t robId, uint32_t motionId);
 using PvGameSetDataCamPvFn = void(__fastcall*)(uint8_t* pvGame, int32_t id, int32_t index, float frame);
 using CameraSetDiscontinuityFn = void(__fastcall*)();
+using PvGameGetDataItmpvTimeFn = int64_t(__fastcall*)(uint8_t* pvGame, int32_t robId, int32_t index);
+using PvGameSetDataItmpvReqFrameFn = void(__fastcall*)(uint8_t* pvGame, int32_t robId, int32_t index, float frame);
+using RenderGetFn = void*(__fastcall*)();
+using RenderResetLockFn = void(__fastcall*)(void* rend);
+using RenderSetSaturateDefaultFn = void(__fastcall*)(void* rend, int32_t index, uint8_t lock);
+using RenderSetIndexDefaultFn = void(__fastcall*)(void* rend, int32_t index);
+using RenderEnableDofFn = void(__fastcall*)(void* rend, uint8_t enable);
 
 // ---------------- 全局状态（仅游戏主线程在 Hook 中访问，Init/PostInit 例外） ----------------
 uintptr_t g_base = 0;
 bool g_buildOk = false;
 bool g_hooked = false;
 bool g_aetHooked = false;
+bool g_inputHooked = false;
 Settings g_settings;
 std::wstring g_modDir;
 PvGameCtrlFn g_origCtrl = nullptr;
 AetManagerAddArgsFn g_origAddAetArgs = nullptr;
+GetInputStateFn g_origGetInputState = nullptr;
+std::atomic<bool> g_blockGameInput{false};  // 由 HookPvGameCtrl / OnFrame 更新；HookGetInputState 只读此原子标志并尾调用，绝不触碰 R10 等易失寄存器
 int g_suppressTitleAetFrames = 0;  // 非零跳转后若干帧内拦截快进补播的标题图层（如 X 曲包 tit_01 / aet_front title）
 OpcodeTable g_opcodes;
 bool g_opcodesOk = false;
@@ -239,6 +251,7 @@ struct ChapterCache {
     uint64_t fullHash = 0;  // 整个缓冲的哈希：未变化时跳过重新扫描
     bool valid = false;
     std::vector<Anchor> anchors;
+    std::vector<ItemAnimKey> itemAnimKeys;
     int64_t endNs = 0;
     std::string error;
 };
@@ -289,18 +302,23 @@ bool RefreshChapters(uint8_t* g, bool logDetail) {
         return false;
     }
     g_chapters.endNs = r.pvEndTimeNs > 0 ? r.pvEndTimeNs : r.lastTimeNs;
-    // 方案 2 策略：3D PV（含 SET_MOTION，如 PV045 / Hello, Worker）合并动作点与切场点，配合动作+镜头原生帧同步；
-    // 纯 2D 视频 PV（SET_MOTION == 0，如 PV265）继续保护不强切（仅保留 0:00.0 回到开头），避免视频重载崩坏。
-    const bool allowChangeFields = r.setMotions > 0 || g_settings.freeSeek;
-    g_chapters.anchors = BuildAnchors(allowChangeFields ? MergeSources(r.motionPoints, r.changeFields) : r.motionPoints,
-                                      g_chapters.endNs, static_cast<int64_t>(g_settings.mergeSeconds * 1e9));
+    // 方案 2 策略：3D PV（含 SET_MOTION，或不含 MOVIE_PLAY 且含 EDIT_MOTION 的 Edit 风格 3D PV 如 PV424）
+    // 合并动作点与切场点，配合动作+镜头原生帧同步；
+    // 纯 2D 视频 PV（如 PV265，或含 MOVIE_PLAY 与占位 EDIT_MOTION 的 PV215/PV428-431）继续保护不强切（仅保留 0:00.0），避免视频重载崩坏。
+    const bool has3dMotion = r.setMotions > 0 || (r.editMotions > 0 && r.moviePlays == 0);
+    const bool allowChangeFields = has3dMotion || g_settings.freeSeek;
+    const std::vector<Anchor> emptyPoints;
+    const std::vector<Anchor> sources =
+        allowChangeFields ? MergeSources(r.motionPoints, r.changeFields) : (has3dMotion ? r.motionPoints : emptyPoints);
+    g_chapters.anchors = BuildAnchors(sources, g_chapters.endNs, static_cast<int64_t>(g_settings.mergeSeconds * 1e9));
+    g_chapters.itemAnimKeys = r.itemAnimKeys;
     g_chapters.valid = true;
-    Log("DSC 扫描完成：%zu 条指令，CHANGE_FIELD %zu 个，SET_MOTION %zu 条，角色 %d 个，安全点 %zu 个，PV 结束 %.2f s，章节锚点 %zu 个（FT=%d，MODE_SELECT 短=%d）",
-        r.commands, r.changeFields.size(), r.setMotions, r.performers, r.motionPoints.size(), g_chapters.endNs / 1e9,
-        g_chapters.anchors.size(), opt.ftFormat, opt.modeSelectShort);
+    Log("DSC 扫描完成：%zu 条指令，CHANGE_FIELD %zu 个，SET_MOTION %zu 条，EDIT_MOTION %zu 条，MOVIE_PLAY %zu 条，角色 %d 个，安全点 %zu 个，PV 结束 %.2f s，章节锚点 %zu 个（FT=%d，MODE_SELECT 短=%d）",
+        r.commands, r.changeFields.size(), r.setMotions, r.editMotions, r.moviePlays, r.performers, r.motionPoints.size(),
+        g_chapters.endNs / 1e9, g_chapters.anchors.size(), opt.ftFormat, opt.modeSelectShort);
     if (g_chapters.anchors.size() <= 1) {
-        Log("  %s", r.setMotions == 0 ? "该 PV 无 3D 动作（2D 视频/纯背景），暂保护仅保留回到开头"
-                                      : "该 PV 没有可用切场或安全点，只能回到开头");
+        Log("  %s", !has3dMotion ? "该 PV 无 3D 动作（2D 视频/纯背景），暂保护仅保留回到开头"
+                                 : "该 PV 没有可用切场或安全点，只能回到开头");
     }
     if (logDetail) {
         std::string line;
@@ -344,6 +362,58 @@ bool GameIsForeground() {
     DWORD pid = 0;
     GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
+}
+
+// 判断当前是否应屏蔽游戏原生按键输入（防止 Ctrl+Left/Right 等热键穿透到 PV 播放列表切歌）。
+// 仅在 HookPvGameCtrl（游戏主线程）中调用并写入 g_blockGameInput，绝不在 GetInputState Hook 内调用 Win32 API（以免破坏 MSVC LTCG 跨调用保留的 R10）。
+bool ComputeBlockGameInput(bool active) {
+    static bool s_latched[std::size(g_keys)] = {};
+    static uint64_t s_releaseUntil = 0;
+    if (!active || !GameIsForeground()) {
+        for (bool& b : s_latched) b = false;
+        s_releaseUntil = 0;
+        return false;
+    }
+
+    const uint64_t now = GetTickCount64();
+    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+
+    bool modMatch = false;
+    bool keyBlocked = false;
+    for (size_t i = 0; i < std::size(g_keys); ++i) {
+        const Hotkey* k = g_keys[i].key;
+        if (!k || k->vk == 0) {
+            s_latched[i] = false;
+            continue;
+        }
+        const bool vkDown = (GetAsyncKeyState(k->vk) & 0x8000) != 0;
+        const bool hasMod = k->ctrl || k->shift || k->alt;
+        const bool modsHeld = (!k->ctrl || ctrl) && (!k->shift || shift) && (!k->alt || alt);
+        if (hasMod && modsHeld) {
+            modMatch = true;
+            if (vkDown) s_latched[i] = true;
+        } else if (!hasMod && vkDown) {
+            s_latched[i] = true;
+        }
+        if (s_latched[i]) {
+            if (vkDown) {
+                keyBlocked = true;
+            } else {
+                s_latched[i] = false;
+                s_releaseUntil = now + 50;
+            }
+        }
+    }
+    return modMatch || keyBlocked || now < s_releaseUntil;
+}
+
+// GetInputState 替身：严格保持叶子尾调用（只读 g_blockGameInput 并 jmp 原函数），不触碰 R10/R11/R8/R9/RDX/XMM*，
+// 兼容 PC 1.03 DivaMegaMix.exe+0x5A3D31 等 LTCG 跨调用保留 R10 的调用点。
+void* __fastcall HookGetInputState(int player) {
+    if (player == 0 && g_blockGameInput.load(std::memory_order_relaxed)) return g_origGetInputState(1);
+    return g_origGetInputState(player);
 }
 
 // 轮询热键，返回本帧新按下的命令（修饰键必须精确匹配）。
@@ -407,6 +477,8 @@ struct Verify {
 Verify g_verify;
 LARGE_INTEGER g_qpf{};
 
+// 缓冲期间只提交道具帧请求，不重复替换角色动作和镜头。
+void SyncItemsAfterSeek(uint8_t* g, int64_t targetNs, const char* stage);
 void SyncSceneAfterSeek(uint8_t* g, int64_t targetNs, const char* stage, bool forceCamera);
 
 float ReadRob0FrameRaw(uint8_t* g) {
@@ -427,21 +499,96 @@ double SecondsSince(const LARGE_INTEGER& t0) {
     return static_cast<double>(now.QuadPart - t0.QuadPart) / static_cast<double>(g_qpf.QuadPart);
 }
 
-// 每帧输出跳转后的时间读回：第 1、2、10 帧与约 1 秒、3 秒处；PV 时间首次 > 0 时做一次动作/镜头防冲回校验。
+// 只读抽样首个层级对象的前 32 个节点，区分场景时钟在走与骨骼实际在动。
+uint64_t ItemPoseHash(const uint8_t* scene, float& nodeFrame) {
+    __try {
+        const auto hrc = Field<const uint8_t*>(scene, nl::kSceneHrcBegin);
+        if (!hrc || hrc == Field<const uint8_t*>(scene, nl::kSceneHrcEnd)) return 0;
+        const auto first = Field<uintptr_t>(hrc, nl::kHrcNodesBegin);
+        const auto end = Field<uintptr_t>(hrc, nl::kHrcNodesEnd);
+        if (!first || end <= first || (end - first) % nl::kNodeStride) return 0;
+        const size_t count = std::min<size_t>(32, (end - first) / nl::kNodeStride);
+        int32_t matrices[32 * 16];
+        const auto nodes = reinterpret_cast<const uint8_t*>(first);
+        nodeFrame = Field<float>(nodes, nl::kNodeFrame);
+        for (size_t i = 0; i < count; ++i)
+            std::memcpy(matrices + i * 16, nodes + i * nl::kNodeStride + nl::kNodeMatrix, 16 * sizeof(int32_t));
+        return HashWords(matrices, count * 16);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// 每次从原生红黑树重新定位道具并核对完整句柄，避免跨重试持有失效节点。
+void LogItemStateRaw(const uint8_t* g, const ItemAnimKey& key, const char* stage, int frame) {
+    __try {
+        if (key.rob < 0 || key.rob >= 6) return;
+        const auto head = Field<const uint8_t*>(g, nl::kItemMaps + key.rob * nl::kItemMapStride);
+        if (!head) return;
+        auto node = Field<const uint8_t*>(head, nl::kTreeRoot);
+        for (int depth = 0; node && depth < 64 && !Field<uint8_t>(node, nl::kTreeNil); ++depth) {
+            const int index = Field<int32_t>(node, nl::kItemKey);
+            if (key.index != index) {
+                node = Field<const uint8_t*>(node, key.index < index ? nl::kTreeLeft : nl::kTreeRight);
+                continue;
+            }
+            const int32_t id = Field<int32_t>(node, nl::kItemHandle);
+            const size_t slot = id & nl::kSceneMask;
+            const auto scene = reinterpret_cast<const uint8_t*>(g_base + nl::kScenePool + slot * nl::kSceneStride);
+            if (id < 0 || slot >= nl::kSceneCount || Field<int32_t>(scene, nl::kSceneId) != id) {
+                Log("  道具读回：角色 %d 索引 %d 句柄 %d 已失效", key.rob, index, id);
+                return;
+            }
+            using GetFrame = float(__fastcall*)(const uint8_t*);
+            const float actual = reinterpret_cast<GetFrame>(g_base + nl::kAuthGetFrame)(node + nl::kItemHandle);
+            float nodeFrame = -1.0f;
+            const auto pose = ItemPoseHash(scene, nodeFrame);
+            const int64_t start = Field<int64_t>(node, nl::kItemStart);
+            Log("  道具读回[%s+%d] 角色 %d 索引 %d 句柄 %d 起点 %.3f 实际 %.2f 请求 %.2f 待处理 %d "
+                "上限 %.2f 长度 %.2f 暂停 %d 启用 %d 结束 %d 加载 %d 父场景 %d 帧控 %p 节点帧 %.2f 矩阵 %016llX 全局暂停 %d",
+                stage, frame, key.rob, index, id, start < 0 ? -1.0 : start / 1e9, actual,
+                Field<float>(scene, nl::kSceneRequest), Field<uint8_t>(scene, nl::kScenePending),
+                Field<float>(scene, nl::kSceneMax), Field<float>(scene, nl::kSceneSize), Field<uint8_t>(scene, nl::kScenePaused),
+                Field<uint8_t>(scene, nl::kSceneEnabled), Field<uint8_t>(scene, nl::kSceneFinished),
+                Field<int32_t>(scene, nl::kSceneLoad), Field<uintptr_t>(scene, nl::kSceneParent) != 0,
+                Field<void*>(scene, nl::kSceneFrc), nodeFrame, pose, IsPausedOrResuming(g));
+            return;
+        }
+        Log("  道具读回：未找到角色 %d 索引 %d", key.rob, key.index);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("  道具读回异常：角色 %d 索引 %d", key.rob, key.index);
+    }
+}
+
+// 仅在跳转的关键阶段采样，限制多道具曲目的日志开销。
+void LogItemStates(const uint8_t* g, const char* stage, int frame = 0) {
+    if (!g_chapters.valid) return;
+    for (size_t i = 0; i < std::min<size_t>(g_chapters.itemAnimKeys.size(), 6); ++i)
+        LogItemStateRaw(g, g_chapters.itemAnimKeys[i], stage, frame);
+}
+
+// 第 1、2、3、10、60 帧与约 1 秒、3 秒处读回；在二次同步之前保留第一次请求的消费结果。
 void TickVerify(uint8_t* g) {
     if (!g_verify.active) return;
     ++g_verify.frames;
     const double el = SecondsSince(g_verify.start);
     const int64_t curNs = PvCurrTimeNs(g);
-    if (g_verify.postSyncPending && curNs > 0 && g_verify.targetNs > 0) {
+    const int frame = g_verify.frames;
+    bool log = frame <= 3 || frame == 10 || frame == 60;
+    if (!g_verify.logged1s && el >= 1.0) { log = true; g_verify.logged1s = true; }
+    if (!g_verify.logged3s && el >= 3.0) { log = true; g_verify.logged3s = true; g_verify.active = false; }
+    const auto sync = NextSeekSync(g_verify.postSyncPending, g_verify.targetNs, curNs);
+    if (log || sync == SeekSync::AlignScene) LogItemStates(g, "校验", frame);
+    if (sync == SeekSync::HoldItems) {
+        // 此时 PV 时钟仍为 0，下一次 Scene::ctrl 会收到整段快进增量。
+        // 让它消费绝对帧请求，跳过增量分支，避免提前触发片尾自动暂停（PV045）。
+        SyncItemsAfterSeek(g, g_verify.targetNs, nullptr);
+    } else if (sync == SeekSync::AlignScene) {
         g_verify.postSyncPending = false;
         SyncSceneAfterSeek(g, curNs, "缓冲帧后校验", true);
     }
     const double cur = curNs / 1e9;
     const double expect = g_verify.targetNs / 1e9 + el;
-    bool log = g_verify.frames == 1 || g_verify.frames == 2 || g_verify.frames == 10;
-    if (!g_verify.logged1s && el >= 1.0) { log = true; g_verify.logged1s = true; }
-    if (!g_verify.logged3s && el >= 3.0) { log = true; g_verify.logged3s = true; g_verify.active = false; }
     if (log) {
         Log("  读回 帧+%d 实耗 %.3f s：PV 时间 %.3f s，期望约 %.3f s，偏差 %+.3f s，游标 %d，静音淡入 %d/%d，角色0帧 %.1f",
             g_verify.frames, el, cur, expect, cur - expect, Field<int32_t>(PvData(g), nl::kPvDataCursor),
@@ -560,6 +707,24 @@ bool SyncCameraRaw(uint8_t* g, int32_t id, int32_t index, float wantFrame) {
     }
 }
 
+// SEH 保护：查询单个 ITMPV 道具动画的启用时间并同步到目标帧（解决 PV045 Dear 吉他等道具与角色动作脱节）。
+// 返回：1 已同步，0 未启用或无需同步，-1 异常。
+int SyncItemAnimRaw(uint8_t* g, int32_t robId, int32_t index, int64_t targetNs, int64_t& outStartNs, float& outFrame) {
+    outStartNs = -1;
+    outFrame = 0.0f;
+    __try {
+        auto getTime = reinterpret_cast<PvGameGetDataItmpvTimeFn>(g_base + nl::kPvGameGetDataItmpvTime);
+        auto setFrame = reinterpret_cast<PvGameSetDataItmpvReqFrameFn>(g_base + nl::kPvGameSetDataItmpvReqFrame);
+        outStartNs = getTime(g, robId, index);
+        outFrame = ItemFrameAt(targetNs, outStartNs);
+        if (outFrame < 0.0f) return 0;
+        setFrame(g, robId, index, outFrame);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 // 方案 2 核心：原生快进（0x24F230）中 SET_MOTION 与 DATA_CAMERA 在 dsc_time == motion/cam.time 时都会把 frame 置 0。
 // 此处读取它们留下的最近记录表（pv_data+0x2C560/0x2C568 与 +0x2C820..0x2C830），走原生 replace_rob_motion 与
 // set_data_campv 完整链路把落后动作与长镜头精准定位到目标时间对应帧。
@@ -617,6 +782,42 @@ void SyncSceneAfterSeek(uint8_t* g, int64_t targetNs, const char* stage, bool fo
             }
         }
     }
+    SyncItemsAfterSeek(g, targetNs, stage);
+}
+
+// 只同步当前 DSC 启用的道具。缓冲期不逐帧刷写成功日志，避免干扰游戏主线程。
+void SyncItemsAfterSeek(uint8_t* g, int64_t targetNs, const char* stage) {
+    if (!g_chapters.valid) return;
+    for (const ItemAnimKey& item : g_chapters.itemAnimKeys) {
+        int64_t startNs = -1;
+        float wantItemFrame = 0.0f;
+        const int rc = SyncItemAnimRaw(g, item.rob, item.index, targetNs, startNs, wantItemFrame);
+        if (rc == 1 && stage) {
+            Log("  [%s] 道具动画同步：角色 %d index=%d dsc=%.2fs → 帧 %.1f", stage, item.rob, item.index,
+                startNs / 1e9, wantItemFrame);
+        } else if (rc < 0) {
+            Log("  [%s] 道具动画同步异常：角色 %d index=%d（已安全捕获）", stage ? stage : "缓冲中", item.rob, item.index);
+        }
+    }
+    if (stage) LogItemStates(g, stage);
+}
+
+// SEH 保护：复位 rndr::Render 槽位 0 后处理（auth_3d CameraAuxiliary.saturate / PostProcess.Specular / tone_trans / DOF）。
+// 复刻 0x2448D5-0x2448F1 链路，但以 lock=0 解锁，保证快进重放或目标 field 的后处理仍可正常生效。
+bool ResetRenderPostProcessRaw() {
+    __try {
+        auto getRender = reinterpret_cast<RenderGetFn>(g_base + nl::kRenderGet);
+        void* rend = getRender();
+        if (!rend) return false;
+        reinterpret_cast<RenderResetLockFn>(g_base + nl::kRenderResetSaturateLock)(rend);
+        reinterpret_cast<RenderSetSaturateDefaultFn>(g_base + nl::kRenderSetSaturateCoefDefault)(rend, 0, 0);
+        reinterpret_cast<RenderEnableDofFn>(g_base + nl::kRenderEnableDofSet)(rend, 0);
+        reinterpret_cast<RenderSetIndexDefaultFn>(g_base + nl::kRenderSetFadeColorDefault)(rend, 0);
+        reinterpret_cast<RenderSetIndexDefaultFn>(g_base + nl::kRenderSetToneTransDefault)(rend, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 
 // 写入原生挂起跳转请求并调用原 ctrl，记录结果并开始读回。
@@ -627,6 +828,8 @@ int RunNativeSeek(uint8_t* g, float delta, int64_t currTimeNs, int64_t targetNs,
         SetField<int32_t>(g, nl::kPvGameTitleImageState, titleBefore);
     }
     if (targetNs > 0) {
+        // 两段式跳转第一阶段在 0s 播放的若干帧可能再次触发片头 light auth_3d，快进前再清一次槽位 0。
+        ResetRenderPostProcessRaw();
         SetField<float>(g, nl::kSeekTargetSec, static_cast<float>(targetNs / 1e9));
         SetField<int32_t>(g, nl::kSeekFrameCounter, 1);
         SetField<uint8_t>(g, nl::kSeekMuteFade, 1);
@@ -665,7 +868,9 @@ int ExecuteSeek(uint8_t* g, float delta, SeekCommand cmd, int64_t nowNs, int64_t
         ReadGameType(), PracticeHolderPresent(), twoPhase ? "两段式" : "单段式");
     const int32_t titleBefore = Field<int32_t>(g, nl::kPvGameTitleImageState);
     PostToast(ToastKind::Jump, cmd, nowNs, targetNs);
+    LogItemStates(g, "重试前");
     restart(g, 0);
+    if (!ResetRenderPostProcessRaw()) Log("  警告：复位 Render 槽位 0 后处理失败");
     if (!twoPhase) return RunNativeSeek(g, delta, 0, targetNs, titleBefore);
     SetField<uint8_t>(g, nl::kSeekPending, 0);
     // 第一阶段按 0 秒播放一帧：若标题图时间为 0，这一帧就会初始化标题图，因此同样先恢复状态。
@@ -768,6 +973,7 @@ void Publish(uint8_t* g, bool loaded) {
     g_shared.pinned = active && (g_viewShown || (g_shared.paused && !g_userCollapsed && (g_pausePinned || g_settings.showOnPause)));
     g_shared.hiddenByUser = g_userCollapsed;
     g_shared.lastCtrlTick = GetTickCount64();
+    g_blockGameInput.store(ComputeBlockGameInput(active), std::memory_order_relaxed);
     if (!active) {
         g_shared.requestPending = false;
         g_shared.toastKind = ToastKind::None;
@@ -1081,6 +1287,20 @@ __declspec(dllexport) void PostInit() {
     } else if (g_hooked) {
         Log("aet_manager_add_aet_args 入口字节与预期不符，跳过标题图层拦截 Hook");
     }
+
+    uint8_t inputSig[sizeof(nl::kGetInputStateSigBytes)] = {};
+    if (g_hooked && SafeCopy(inputSig, reinterpret_cast<void*>(g_base + nl::kGetInputState + nl::kGetInputStateSigOffset), sizeof(inputSig)) &&
+        std::memcmp(inputSig, nl::kGetInputStateSigBytes, sizeof(inputSig)) == 0) {
+        g_origGetInputState = reinterpret_cast<GetInputStateFn>(g_base + nl::kGetInputState);
+        DetourTransactionBegin();
+        DetourUpdateThread(GetCurrentThread());
+        DetourAttach(reinterpret_cast<PVOID*>(&g_origGetInputState), reinterpret_cast<PVOID>(&HookGetInputState));
+        const LONG inErr = DetourTransactionCommit();
+        g_inputHooked = inErr == NO_ERROR;
+        Log("安装 GetInputState Hook（热键期间屏蔽游戏原生输入）：%s（错误码 %ld）", g_inputHooked ? "成功" : "失败", inErr);
+    } else if (g_hooked) {
+        Log("GetInputState 特征字节与预期不符，跳过热键输入屏蔽 Hook");
+    }
 }
 
 // DML 图形初始化：绑定加载器提供的 DX11 设备（悬浮层）。
@@ -1098,6 +1318,7 @@ __declspec(dllexport) void OnFrame(IDXGISwapChain* chain) {
     {
         std::lock_guard<std::mutex> lock(g_shared.m);
         const bool live = g_shared.active && IsCtrlFreshLocked();
+        if (!live) g_blockGameInput.store(false, std::memory_order_relaxed);
         m.active = live;
         m.suppressed = g_shared.suppressed;
         m.nowNs = g_shared.nowNs;

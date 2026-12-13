@@ -36,6 +36,44 @@ inline constexpr uintptr_t kPvExpressionSetMotion = 0x4C6110;
 // set_data_campv: void(uint8* pv_game, int32 id, int32 index, float frame); set_discontinuity2: void()。
 inline constexpr uintptr_t kPvGameSetDataCamPv = 0x2491A0;
 inline constexpr uintptr_t kCameraSetDiscontinuity = 0x2FC890;
+// [ReDIVA] 道具动画（ITMPV，ITEM_ANIM 0x252857 / 0x25291D 已核对）：
+// get_data_itmpv_time: int64(uint8* pv_game, int32 rob_id, int32 index)，未启用返回 -1，否则返回启用时的 DSC 纳秒时间；
+// set_data_itmpv_req_frame: void(uint8* pv_game, int32 rob_id, int32 index, float frame)，将道具 auth_3d 同步到目标帧。
+inline constexpr uintptr_t kPvGameGetDataItmpvTime = 0x249610;
+inline constexpr uintptr_t kPvGameSetDataItmpvReqFrame = 0x249670;
+// PC 1.03 原生道具表查找（0x249670）和 Handle::get_frame（0x2E1380）。
+inline constexpr size_t kItemMaps = 0x2DD10, kItemMapStride = 0x10;
+inline constexpr size_t kTreeLeft = 0, kTreeRoot = 8, kTreeRight = 0x10, kTreeNil = 0x19;
+inline constexpr size_t kItemKey = 0x20, kItemHandle = 0x28, kItemStart = 0x30;
+inline constexpr uintptr_t kAuthGetFrame = 0x2E1380, kScenePool = 0x14AC188;
+inline constexpr size_t kSceneStride = 0xC90, kSceneCount = 0x100, kSceneMask = 0x7FFF;
+// Scene::ctrl（0x2E0140）先检查加载、启用与父场景，再消费请求或根据帧率控制器增帧。
+inline constexpr size_t kSceneId = 4, kSceneEnabled = 8, kSceneFinished = 0xD;
+inline constexpr size_t kSceneParent = 0x90, kSceneFrc = 0xB0, kSceneRequest = 0xC0;
+inline constexpr size_t kSceneMax = 0xC4, kScenePending = 0xC8, kScenePaused = 0xF8;
+inline constexpr size_t kSceneSize = 0x13C, kSceneLoad = 0xC70;
+// 层级对象求值 0x2E0468 → 0x2D0E50，节点矩阵计算 0x2D0EA0。
+inline constexpr size_t kSceneHrcBegin = 0xB98, kSceneHrcEnd = 0xBA0;
+inline constexpr size_t kHrcNodesBegin = 0x58, kHrcNodesEnd = 0x60, kNodeStride = 0x488;
+inline constexpr size_t kNodeMatrix = 0x28, kNodeFrame = kNodeMatrix + 0x410;
+// [ReDIVA] rndr::Render 后处理槽位 0 复位（0x2448D5-0x2448F1、0x241C21-0x241C3F、0x435BC0 已核对）：
+// pv_game::restart 仅复位槽位 1（DSC），未复位槽位 0（auth_3d CameraAuxiliary.saturate / PostProcess.Specular / DOF）；
+// 在 pv_606 等由 field light auth_3d 驱动去色/泛白后处理的 PV 中，若未播完即跳转，槽位 0 会残留整曲。
+// get_render: void*()；reset_saturate_lock: void(void*)；set_saturate_coef_default: void(void*, int32 index, uint8 lock)；
+// set_fade_color_default / set_tone_trans_default: void(void*, int32 index)；enable_dof_set: void(void*, uint8 enable)。
+inline constexpr uintptr_t kRenderGet = 0x49F8E0;
+inline constexpr uintptr_t kRenderResetSaturateLock = 0x4A0570;
+inline constexpr uintptr_t kRenderSetSaturateCoefDefault = 0x4A0580;
+inline constexpr uintptr_t kRenderSetFadeColorDefault = 0x4A0690;
+inline constexpr uintptr_t kRenderSetToneTransDefault = 0x4A07C0;
+inline constexpr uintptr_t kRenderEnableDofSet = 0x49F740;
+
+// [自拟，DivaInGameSearch 已核对] GetInputState：void*(int player)，返回玩家输入状态对象；
+// 拦截热键时把 player=0 重定向到 player=1（空输入），避免 Ctrl+Left/Right 穿透到 PV 播放列表切歌。
+// 校验 +0x19 处 10 字节（避开其他 Mod 已安装的入口跳板）。
+inline constexpr uintptr_t kGetInputState = 0x2AC970;
+inline constexpr size_t kGetInputStateSigOffset = 0x19;
+inline constexpr uint8_t kGetInputStateSigBytes[] = {0x49, 0x8B, 0x48, 0x08, 0x49, 0x2B, 0x08, 0x48, 0xF7, 0xE9};
 
 // [自拟，DivaInGameSearch 已核对] const char*()，返回形如 "lang2/cn" 的游戏语言目录；调用前核对 0x239835 处的 call。
 inline constexpr uintptr_t kGetLanguageDirectory = 0x2C8D30;

@@ -14,6 +14,8 @@
 2. 解压得到 `DivaPVSeek` 文件夹，放入游戏根目录的 `mods/` 下（确保路径为 `mods/DivaPVSeek/DivaPVSeek.dll`）。
 3. 在 DivaModLoader 管理器（或 `config.toml`）中启用 `DivaPVSeek`。
 
+**从旧版升级**时请先退出游戏。若要保留个人快捷键和界面设置，只需将压缩包里的 `DivaPVSeek.dll` 和 `config.toml` 覆盖到 `mods/DivaPVSeek/`，保留原有的 `settings.ini`。
+
 ## 使用方式
 
 进入 **PV 鉴赏** 播放 PV 时使用以下默认快捷键（仅游戏窗口在前台时生效）：
@@ -44,6 +46,6 @@
 
 ## 注意事项
 
-- 3D PV（包含连续长动作与整曲长镜头曲目，如 `PV045《Dear》`、`《Hello, Worker》`）支持按切场与动作安全点跳转，并自动对齐角色动作与镜头帧。
+- 3D PV 支持按切场与动作安全点跳转，包括使用 Edit 动作的曲目（如 PV424）。跳转后会同步角色动作、镜头和独立道具动画（如 PV045《Dear》的吉他）。
 - 纯 2D 视频 PV（无 3D 角色动作，如 `PV265`）因游戏原生重置机制会重载视频流，为避免黑屏与音画错位，目前仅保留回到开头（`0:00.0`）。
 - 遇到问题请附上 `mods/DivaPVSeek/DivaPVSeek.log` 反馈。

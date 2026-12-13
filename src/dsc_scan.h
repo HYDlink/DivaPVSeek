@@ -23,6 +23,13 @@ struct OpcodeTable {
     int opModeSelect = -1;
     int opMikuDisp = -1;
     int opSetMotion = -1;
+    int opSetChara = -1;
+    int opEditMotion = -1;
+    int opEditMotionLoop = -1;
+    int opEditMotionF = -1;
+    int opEditDisp = -1;
+    int opMoviePlay = -1;
+    int opItemAnim = -1;
     int opDataCamera = -1;
     int opEditCamera = -1;
     int opSetCamera = -1;
@@ -45,6 +52,12 @@ struct Anchor {
     int field = 0;        // 同一时刻的 CHANGE_FIELD 参数（无则 0）
 };
 
+// DSC 中出现过的 ITEM_ANIM 道具槽位（角色 + 道具索引）。
+struct ItemAnimKey {
+    int rob = 0;
+    int index = 0;
+};
+
 // 扫描结果。
 struct ScanResult {
     bool ok = false;
@@ -55,7 +68,10 @@ struct ScanResult {
     int64_t pvEndTimeNs = -1;     // PV_END 所在时间（无则 -1）
     std::vector<Anchor> changeFields;  // 原始 CHANGE_FIELD（文件顺序，时间不减）
     std::vector<Anchor> motionPoints;  // 动作安全点（时间升序，不含 0），field 为同刻 CHANGE_FIELD
+    std::vector<ItemAnimKey> itemAnimKeys;  // 去重后的 ITEM_ANIM (rob, index) 列表，跳转后同步道具帧
     size_t setMotions = 0;             // SET_MOTION 条数
+    size_t editMotions = 0;            // EDIT_MOTION / EDIT_MOTION_LOOP / EDIT_MOTION_F 条数
+    size_t moviePlays = 0;             // MOVIE_PLAY（非 0）条数
     int performers = 0;                // 出现过的角色数
 };
 

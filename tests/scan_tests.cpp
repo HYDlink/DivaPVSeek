@@ -239,6 +239,8 @@ void TestRealDir(const OpcodeTable& t, const char* dir) {
             std::printf("\n");
         }
         if (e.path().filename() == "pv_045_normal.dsc") {
+            CHECK(r.itemAnimKeys.size() == 1);
+            CHECK(!r.itemAnimKeys.empty() && r.itemAnimKeys[0].rob == 0 && r.itemAnimKeys[0].index == 1);
             std::printf("  pv_045_normal：%zu 条指令，CHANGE_FIELD %zu 个，PV_END %.3f s\n  CF:", r.commands, r.changeFields.size(),
                         r.pvEndTimeNs / 1e9);
             for (auto& c : r.changeFields) std::printf(" %.5f/%d", c.timeNs / 1e9, c.field);
@@ -301,6 +303,35 @@ void TestCameraSyncFilter(const OpcodeTable& t) {
     CHECK(r.motionPoints.size() == 1);
     CHECK(r.motionPoints[0].timeNs == 20'000'000'000);
 }
+// 回放 PV045 的实测缓冲增量。原生 Scene 有请求时只定位，无请求时才累加并检查片尾。
+void TestItemSeekBuffer() {
+    constexpr int64_t start = 3'500'000'000;
+    constexpr int64_t target = 104'000'000'000;
+    CHECK(ItemFrameAt(target, -1) < 0);
+    CHECK(ItemFrameAt(start - 1, start) < 0);
+    CHECK(ItemFrameAt(start, start) == 0.0f);
+    CHECK(ItemFrameAt(15'866'666'667, start) == 742.0f);
+    CHECK(ItemFrameAt(129'766'666'667, start) == 7576.0f);
+    CHECK(NextSeekSync(false, target, 0) == SeekSync::None);
+    CHECK(NextSeekSync(true, 0, 0) == SeekSync::None);
+    CHECK(NextSeekSync(true, target, target) == SeekSync::AlignScene);
+    float frame = ItemFrameAt(target, start);
+    CHECK(frame == 6030.0f);
+    constexpr float jumpDelta = 6244.82f;
+    constexpr float size = 11637.0f;
+    CHECK(frame + jumpDelta > size);
+    bool pending = true;
+    for (const int64_t now : {int64_t{0}, target, target + 16'666'667}) {
+        const auto sync = NextSeekSync(pending, target, now);
+        if (sync == SeekSync::HoldItems) frame = ItemFrameAt(target, start);
+        else if (sync == SeekSync::AlignScene) {
+            frame = ItemFrameAt(now, start);
+            pending = false;
+        } else frame += now == 0 ? jumpDelta : 1.0f;
+        CHECK(frame < size);
+    }
+    CHECK(!pending && frame == 6031.0f);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -314,6 +345,7 @@ int main(int argc, char** argv) {
     TestAnchors();
     TestGapFillAnd2D();
     TestSelection();
+    TestItemSeekBuffer();
     if (t.Complete()) {
         TestSynthetic(t);
         TestCameraSyncFilter(t);

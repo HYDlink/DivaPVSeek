@@ -87,6 +87,13 @@ bool OpcodeTable::Set(int op, int oldParams, int ftParams, const std::string& na
     else if (name == "MODE_SELECT") opModeSelect = op;
     else if (name == "MIKU_DISP") opMikuDisp = op;
     else if (name == "SET_MOTION") opSetMotion = op;
+    else if (name == "SET_CHARA") opSetChara = op;
+    else if (name == "EDIT_MOTION") opEditMotion = op;
+    else if (name == "EDIT_MOTION_LOOP") opEditMotionLoop = op;
+    else if (name == "EDIT_MOTION_F") opEditMotionF = op;
+    else if (name == "EDIT_DISP") opEditDisp = op;
+    else if (name == "MOVIE_PLAY") opMoviePlay = op;
+    else if (name == "ITEM_ANIM") opItemAnim = op;
     else if (name == "DATA_CAMERA") opDataCamera = op;
     else if (name == "EDIT_CAMERA") opEditCamera = op;
     else if (name == "SET_CAMERA") opSetCamera = op;
@@ -113,6 +120,7 @@ ScanResult ScanDsc(const int32_t* words, size_t capacityWords, const OpcodeTable
     size_t i = (static_cast<uint32_t>(words[0]) >= 0x10000000u) ? 1 : 0;
     int64_t time = 0;
     int branch = 0;
+    int currChara = 0;
     std::vector<MotionEvent> events;
     std::vector<int64_t> cameraTimes;
     auto hasCameraNear = [&](int64_t t) -> bool {
@@ -176,6 +184,23 @@ ScanResult ScanDsc(const int32_t* words, size_t capacityWords, const OpcodeTable
                 const bool motion = op == table.opSetMotion;
                 if (motion) ++r.setMotions;
                 events.push_back(MotionEvent{time, motion, p[0], p[1], branch});
+            }
+        } else if (op == table.opSetChara && params >= 1) {
+            if (p[0] >= 0 && p[0] < kMaxRob) currChara = p[0];
+        } else if ((op == table.opEditMotion || op == table.opEditMotionLoop || op == table.opEditMotionF) && params >= 1) {
+            if (p[0] >= 0) {
+                ++r.editMotions;
+                events.push_back(MotionEvent{time, true, currChara, 0, branch});
+            }
+        } else if (op == table.opEditDisp && params >= 1) {
+            events.push_back(MotionEvent{time, false, currChara, p[0] == 1 ? 1 : 0, branch});
+        } else if (op == table.opMoviePlay && params >= 1) {
+            if (p[0] != 0) ++r.moviePlays;
+        } else if (op == table.opItemAnim && params >= 2) {
+            if (p[0] >= 0 && p[0] < kMaxRob && p[1] >= 0) {
+                const bool exists = std::any_of(r.itemAnimKeys.begin(), r.itemAnimKeys.end(),
+                                                [&](const ItemAnimKey& k) { return k.rob == p[0] && k.index == p[1]; });
+                if (!exists) r.itemAnimKeys.push_back(ItemAnimKey{p[0], p[1]});
             }
         } else if (op == table.opDataCamera || op == table.opEditCamera || op == table.opSetCamera || op == table.opMoveCamera) {
             if (cameraTimes.empty() || cameraTimes.back() != time) cameraTimes.push_back(time);

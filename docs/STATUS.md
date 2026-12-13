@@ -1,8 +1,15 @@
-# DivaPVSeek 现状与交接（2026-12-07，v0.1.1）
+# DivaPVSeek 现状与交接（2026-12-13，v0.1.2）
 
 新对话接手时先读本文件，再读 [README](../README.md)、[VERIFICATION](VERIFICATION.md)、[PHASE1_STATIC_RE](PHASE1_STATIC_RE.md)。
 
-## 一句话现状
+## v0.1.2
+
+- 修复 PV045《Dear》跳转后吉他停止播放的问题。在快进缓冲期继续提交道具绝对帧，避免引擎重复累加时间。15.867 秒和 104 秒两个暂停选点已经实机复测，见 [验证记录](VERIFICATION.md)。
+- 修复 PV606 跳转后残留片头后处理效果的问题，防止章节热键同时触发播放列表切歌。
+- 支持使用 Edit 动作的 3D PV，如 PV424。纯视频仍默认只允许回到开头。
+- 离线测试通过 99 项断言，覆盖 798 份 DSC，另通过非游戏宿主 DLL 加载检查。
+
+## v0.1.1 及更早版本的交接记录
 
 版本号已按用户要求更新至 **`0.1.1`**，已部署到游戏 `mods\DivaPVSeek`（最新部署：`artifacts\deployment\20261207-024412`）并打包 Release ZIP（`../releases/DivaPVSeek-v0.1.1.zip`）。离线构建与测试全部通过（`通过 83，失败 0`，ctest 2/2）。**用户已实机验证通过 `PV045《Dear》`（整曲单动作长镜）、`PV262` 与 `《Hello, Worker》`（整曲长镜头）的动作与镜头同步，以及暂停底部鼠标悬浮唤醒。**
 

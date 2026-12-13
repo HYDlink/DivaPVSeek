@@ -13,6 +13,8 @@ A [DivaModLoader](https://github.com/blueskythlikesclouds/DivaModLoader) plugin 
 3. Extract the `DivaPVSeek` folder into your game's `mods/` directory (confirming `mods/DivaPVSeek/DivaPVSeek.dll` exists).
 4. Enable `DivaPVSeek` in your mod manager (or `config.toml`).
 
+**Upgrading from an earlier version?** Close the game, then replace only `DivaPVSeek.dll` and `config.toml` in `mods/DivaPVSeek/`. Keep your existing `settings.ini` to preserve your hotkeys and display preferences.
+
 ## Controls
 
 Default hotkeys in **Watch PV** mode (only active when the game window is focused):
@@ -43,7 +45,7 @@ Edit `mods/DivaPVSeek/settings.ini` with any text editor:
 
 ## Notes
 
-- **3D PVs** (including continuous-motion and long-camera tracks such as `PV045 "Dear"` and `"Hello, Worker"`) support jumping between scene and motion safe points with automatic character motion and camera frame synchronization.
+- **3D PVs** support seeking between scene changes and motion cues, including Edit-style tracks such as PV424. Seeking synchronizes character motion, cameras, and animated props such as the guitar in PV045 “Dear”.
 - **Pure 2D video PVs** (no 3D character motions, such as `PV265`) are safely restricted to restart (`0:00.0`) to prevent black screens and audio/video desync caused by native video stream reload.
 - Pairs with [DivaDSCTimeline](https://github.com/HYDlink/DivaDSCTimeline) for timeline-linked PV seeking.
 - If you encounter issues, please include `mods/DivaPVSeek/DivaPVSeek.log`. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party component licenses.
