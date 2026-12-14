@@ -91,6 +91,9 @@ inline constexpr size_t kDscOpcodeRecordSize = 24;
 inline constexpr size_t kDscOpcodeCount = 107;
 // [自拟] 练习上下文持有者指针（非 0 表示存在 GamePracticeArcade/Mix）。仅用于日志。
 inline constexpr uintptr_t kPracticeHolder = 0xCC10400;
+// [自拟，DivaExtraModuleSets 已核对] PV 播放列表模式标志（uint8，getter 0x1F1990 为 movzx eax, byte ptr [base+0x1133BD0]; ret）。
+// pv_game（0x24B142）与 GameWork（0x1F0263）均以该标志判定当前是否处于 PV 播放列表播放与切歌链路。
+inline constexpr uintptr_t kPlaylistModeFlag = 0x1133BD0;
 
 // ---- pv_game 偏移 ----
 inline constexpr size_t kPvGameLoaded = 0x0;          // uint8：已加载（ctrl 入口检查）

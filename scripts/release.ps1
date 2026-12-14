@@ -37,7 +37,7 @@ try {
   foreach ($f in $required) {
     Copy-Item -LiteralPath (Join-Path $source $f) -Destination (Join-Path $modStage $f)
   }
-  foreach ($extra in @('README.md', 'README.en.md', 'docs/images/pv-seek-timeline.jpg',
+  foreach ($extra in @('README.md', 'README.en.md',
       'THIRD_PARTY_NOTICES.md', 'third_party/vendor/detours-source/LICENSE.md', 'third_party/vendor/imgui/LICENSE.txt')) {
     $extraPath = Join-Path $projectRoot $extra
     $dest = Join-Path $modStage $extra

@@ -230,6 +230,12 @@ bool PracticeHolderPresent() {
     return p != 0;
 }
 
+// 当前是否处于 PV 播放列表模式（与游戏原生 0x1F1990 / 0x24B142 切歌判定一致）。
+bool IsPlaylistMode() {
+    uint8_t flag = 0;
+    return SafeCopy(&flag, reinterpret_cast<void*>(g_base + nl::kPlaylistModeFlag), sizeof(flag)) && flag != 0;
+}
+
 template <typename T>
 T Field(const uint8_t* base, size_t off) {
     T v{};
@@ -973,7 +979,7 @@ void Publish(uint8_t* g, bool loaded) {
     g_shared.pinned = active && (g_viewShown || (g_shared.paused && !g_userCollapsed && (g_pausePinned || g_settings.showOnPause)));
     g_shared.hiddenByUser = g_userCollapsed;
     g_shared.lastCtrlTick = GetTickCount64();
-    g_blockGameInput.store(ComputeBlockGameInput(active), std::memory_order_relaxed);
+    g_blockGameInput.store(ComputeBlockGameInput(active && IsPlaylistMode()), std::memory_order_relaxed);
     if (!active) {
         g_shared.requestPending = false;
         g_shared.toastKind = ToastKind::None;
@@ -1014,8 +1020,8 @@ void HandlePausedCommand(uint8_t* g, SeekCommand cmd) {
 // pv_game::ctrl 主体：处理热键、暂停选点、外部请求与自检命令，其余直接转发原函数。
 int HookBody(uint8_t* g, float delta, int64_t currTimeNs, bool loaded) {
     if (loaded && !g_wasLoaded) {
-        Log("PV 已加载：游戏类型 %d（白名单内=%d），练习上下文 %d，FT 标志 %d", ReadGameType(), GameTypeAllowed(ReadGameType()),
-            PracticeHolderPresent(), Field<uint8_t>(PvData(g), nl::kPvDataFormatFlag));
+        Log("PV 已加载：游戏类型 %d（白名单内=%d），播放列表 %d，练习上下文 %d，FT 标志 %d", ReadGameType(), GameTypeAllowed(ReadGameType()),
+            IsPlaylistMode() ? 1 : 0, PracticeHolderPresent(), Field<uint8_t>(PvData(g), nl::kPvDataFormatFlag));
         RefreshChapters(g, true);
         g_selftest = Selftest{};
         g_verify = Verify{};
@@ -1297,7 +1303,7 @@ __declspec(dllexport) void PostInit() {
         DetourAttach(reinterpret_cast<PVOID*>(&g_origGetInputState), reinterpret_cast<PVOID>(&HookGetInputState));
         const LONG inErr = DetourTransactionCommit();
         g_inputHooked = inErr == NO_ERROR;
-        Log("安装 GetInputState Hook（热键期间屏蔽游戏原生输入）：%s（错误码 %ld）", g_inputHooked ? "成功" : "失败", inErr);
+        Log("安装 GetInputState Hook（仅 PV 播放列表热键期间屏蔽游戏原生输入）：%s（错误码 %ld）", g_inputHooked ? "成功" : "失败", inErr);
     } else if (g_hooked) {
         Log("GetInputState 特征字节与预期不符，跳过热键输入屏蔽 Hook");
     }
